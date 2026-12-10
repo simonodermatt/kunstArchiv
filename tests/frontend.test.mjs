@@ -63,7 +63,8 @@ describe("PWA & static assets invariants", () => {
     expect(block).not.toBeNull();
     const assets = [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     for (const a of assets) {
-      const target = a === "./" ? "index.html" : a.replace(/^\.\//, "");
+      const clean = a.split("?")[0];
+      const target = clean === "./" ? "index.html" : clean.replace(/^\.\//, "");
       expect(existsSync(resolve(PUBLIC_DIR, target))).toBe(true);
     }
   });

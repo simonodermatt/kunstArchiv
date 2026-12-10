@@ -1,4 +1,4 @@
-FROM python:3.12-alpine
+FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -7,13 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     KUNST_ROOT=/data/kunst \
     STATE_DIR=/data/state
 
-RUN apk add --no-cache \
-    vips-tools \
-    jpeg-dev \
-    zlib-dev \
-    tiff-dev \
-    libwebp-dev \
-    && pip install --no-cache-dir pillow
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libvips-tools \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir pillow numpy opencv-python-headless
 
 WORKDIR /app
 

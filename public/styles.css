@@ -597,8 +597,10 @@ body {
   padding-inline: 0;
 }
 
-/* === Move & Subfolders === */
+/* === Move, Upload, Scripts & Subfolders === */
 .move-box,
+.upload-box,
+.scripts-box,
 .subfolders-box {
   padding: 12px;
   background: var(--bg-subtle);
@@ -606,6 +608,106 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.check-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.check-row input[type="checkbox"] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--ink-primary);
+}
+
+.file-input {
+  width: 100%;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.upload-progress {
+  position: relative;
+  height: 22px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.upload-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: var(--accent-ok);
+  opacity: 0.25;
+  transition: width 100ms linear;
+}
+
+.upload-progress-text {
+  position: relative;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.scripts-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 0;
+}
+
+.sub-file-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub-file-btn:hover {
+  text-decoration: underline;
+}
+
+.sub-file-dl {
+  color: var(--ink-secondary);
+  text-decoration: none;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 2px 6px;
+  border: 1px solid var(--hairline);
+  flex-shrink: 0;
 }
 
 .move-controls {

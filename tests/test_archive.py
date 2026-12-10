@@ -286,7 +286,81 @@ class ArchiveWorkflowAndApiTests(unittest.TestCase):
         self.assertEqual(edited["meta"]["raw_file"], "01_raw/SOL_20491.tif")
         self.assertEqual(edited["description_de"], "Aktualisierte Notiz.")
 
-        # 6. Move artwork folder to Portfolio_Ausstellungen
+        # 6. Upload edited file -> 02_edit/ and foil source -> 02_edit/ + auto 05_Folien/
+        edit_bytes = (work_dir / "01_raw" / "SOL_20491.tif").read_bytes()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                f"/api/artwork/upload?dir={created['rel_dir']}&role=edit&filename=retusche.tif",
+                body=edit_bytes,
+                headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(edit_bytes))},
+            )
+            resp = conn.getresponse()
+            up_edit = json.loads(resp.read())
+            self.assertEqual(resp.status, 201)
+            self.assertEqual(up_edit["uploaded_file"], "02_edit/retusche.tif")
+            self.assertTrue((work_dir / "02_edit" / "retusche.tif").is_file())
+
+            # Upload Vorlage für Cyanotypie-Folie -> saves in 02_edit/ AND generates 05_Folien/negativ_*.jpg
+            foil_src_path = self.tmp / "vorlage_src.jpg"
+            create_sample_jpeg_with_exif(foil_src_path)
+            foil_bytes = foil_src_path.read_bytes()
+            conn.request(
+                "POST",
+                f"/api/artwork/upload?dir={created['rel_dir']}&role=foil_source&filename=blatt.jpg",
+                body=foil_bytes,
+                headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(foil_bytes))},
+            )
+            resp = conn.getresponse()
+            up_foil = json.loads(resp.read())
+            self.assertEqual(resp.status, 201)
+            self.assertEqual(up_foil["uploaded_file"], "02_edit/blatt.jpg")
+            self.assertEqual(up_foil["generated_files"], ["05_Folien/negativ_blatt.jpg"])
+            foil_out = work_dir / "05_Folien" / "negativ_blatt.jpg"
+            self.assertTrue(foil_out.is_file())
+            with Image.open(foil_out) as im:
+                self.assertEqual(im.mode, "L")
+
+            # Download endpoint returns file with attachment header
+            conn.request("GET", f"/api/file?path={created['rel_dir']}/05_Folien/negativ_blatt.jpg")
+            resp = conn.getresponse()
+            dl_bytes = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("attachment", resp.getheader("Content-Disposition") or "")
+            self.assertGreater(len(dl_bytes), 100)
+        finally:
+            conn.close()
+
+        # 7. Run Cyanotypie foil script on demand via API
+        st, _, raw = self._req(
+            "POST",
+            "/api/artwork/process-script",
+            {"rel_dir": created["rel_dir"], "action": "foil"},
+        )
+        self.assertEqual(st, 200)
+        script_res = json.loads(raw)
+        self.assertTrue(script_res["generated_file"].startswith("05_Folien/negativ_"))
+
+        # 8. Run Solargrafie OpenCV 48-bit inversion script (when OpenCV is installed, e.g. in container)
+        try:
+            import cv2  # noqa: F401
+            has_cv2 = True
+        except ImportError:
+            has_cv2 = False
+
+        if has_cv2:
+            st, _, raw = self._req(
+                "POST",
+                "/api/artwork/process-script",
+                {"rel_dir": created["rel_dir"], "action": "invert"},
+            )
+            self.assertEqual(st, 200)
+            inv_res = json.loads(raw)
+            self.assertEqual(inv_res["generated_file"], "04_invertiert/SOL_20491_invertiert.jpg")
+            self.assertTrue((work_dir / "04_invertiert" / "SOL_20491_invertiert.jpg").is_file())
+
+        # 9. Move artwork folder to Portfolio_Ausstellungen (preserving 01_raw, 02_edit, 05_Folien, etc.)
         st, _, raw = self._req(
             "POST",
             "/api/artwork/move",
@@ -298,6 +372,7 @@ class ArchiveWorkflowAndApiTests(unittest.TestCase):
         self.assertEqual(moved["meta"]["folder_group"], "Portfolio_Ausstellungen")
         self.assertFalse(work_dir.exists())
         self.assertTrue((self.kunst_root / moved["rel_dir"] / "01_raw" / "SOL_20491.tif").is_file())
+        self.assertTrue((self.kunst_root / moved["rel_dir"] / "05_Folien" / "negativ_blatt.jpg").is_file())
 
     def test_blocks_path_traversal(self) -> None:
         for bad in (

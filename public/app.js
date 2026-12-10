@@ -113,6 +113,8 @@ function initApp() {
     previewTargetPath: document.getElementById("preview-target-path"),
     btnSubmitProcess: document.getElementById("btn-submit-process"),
     pPhotoDetails: document.getElementById("p-photo-details"),
+    pAutoInvert: document.getElementById("p-auto-invert"),
+    pAutoFoil: document.getElementById("p-auto-foil"),
     // Archive
     archiveListView: document.getElementById("archive-list-view"),
     archiveDetailView: document.getElementById("archive-detail-view"),
@@ -127,6 +129,15 @@ function initApp() {
     detailFilesList: document.getElementById("detail-files-list"),
     detailReadonlyMeta: document.getElementById("detail-readonly-meta"),
     detailMdRaw: document.getElementById("detail-md-raw"),
+    uploadRole: document.getElementById("upload-role"),
+    uploadFileInput: document.getElementById("upload-file-input"),
+    uploadProgress: document.getElementById("upload-progress"),
+    uploadProgressBar: document.getElementById("upload-progress-bar"),
+    uploadProgressText: document.getElementById("upload-progress-text"),
+    btnUploadFile: document.getElementById("btn-upload-file"),
+    scriptSourceFile: document.getElementById("script-source-file"),
+    btnRunInvert: document.getElementById("btn-run-invert"),
+    btnRunFoil: document.getElementById("btn-run-foil"),
     moveTargetGroup: document.getElementById("move-target-group"),
     moveTargetYear: document.getElementById("move-target-year"),
     btnMoveArtwork: document.getElementById("btn-move-artwork"),
@@ -406,11 +417,13 @@ function initApp() {
       document.getElementById("p-aperture").value = scan.exif_aperture;
     }
 
-    // Sync default folder group to initial category
+    // Sync default folder group & auto-script checkboxes to initial category
     const initialCat = getCategory(document.getElementById("p-category").value);
     if (initialCat) {
       document.getElementById("p-folder-group").value = initialCat.default_folder_group;
       if (initialCat.show_photo_fields) els.pPhotoDetails.open = true;
+      els.pAutoInvert.checked = initialCat.slug === "solargraphy";
+      els.pAutoFoil.checked = initialCat.slug === "cyanotype";
     }
 
     updateProcessPreview();
@@ -436,6 +449,8 @@ function initApp() {
     if (cat) {
       document.getElementById("p-folder-group").value = cat.default_folder_group;
       if (cat.show_photo_fields) els.pPhotoDetails.open = true;
+      els.pAutoInvert.checked = cat.slug === "solargraphy";
+      els.pAutoFoil.checked = cat.slug === "cyanotype";
     }
     updateProcessPreview();
   });
@@ -454,16 +469,27 @@ function initApp() {
     for (const [k, v] of fd.entries()) {
       payload[k] = v;
     }
+    payload.auto_invert = Boolean(els.pAutoInvert.checked);
+    payload.auto_foil = Boolean(els.pAutoFoil.checked);
 
     els.btnSubmitProcess.disabled = true;
     const oldText = els.btnSubmitProcess.textContent;
-    els.btnSubmitProcess.textContent = "Speichert & verschiebt…";
+    els.btnSubmitProcess.textContent =
+      payload.auto_invert || payload.auto_foil
+        ? "Speichert & verarbeitet Bild…"
+        : "Speichert & verschiebt…";
     try {
       const created = await apiJson("./api/scans/process", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      showToast(`Abgelegt als ${created.meta.artwork_code} (${created.rel_dir})`);
+      const extra = created.generated_files?.length
+        ? ` · erzeugt: ${created.generated_files.join(", ")}`
+        : "";
+      const warn = created.processing_warnings?.length
+        ? ` (Hinweis: ${created.processing_warnings.join("; ")})`
+        : "";
+      showToast(`Abgelegt als ${created.meta.artwork_code}${extra}${warn}`, Boolean(warn));
       state.selectedScan = null;
       await Promise.all([loadScans(), loadArtworks()]);
       // Open the newly created artwork directly in Archive view
@@ -590,31 +616,70 @@ function initApp() {
     els.moveTargetGroup.value = detail.folder_group || "Bilder_Zeichnungen";
     els.moveTargetYear.value = m.created_year || new Date().getFullYear();
 
-    // Subfolder file overview
+    // Subfolder file overview (01_raw, 02_edit, 03_export, 04_invertiert, 05_Folien)
     els.detailFilesList.textContent = "";
-    for (const sub of ["01_raw", "02_edit", "03_export"]) {
+    els.scriptSourceFile.textContent = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = "Automatisch (Standard-Bild)";
+    els.scriptSourceFile.append(autoOpt);
+
+    const subLabels = {
+      "01_raw": "01_raw/ (schreibgeschützt)",
+      "02_edit": "02_edit/ (bearbeitet)",
+      "03_export": "03_export/ (Web / Druck)",
+      "04_invertiert": "04_invertiert/ (Solargrafie)",
+      "05_Folien": "05_Folien/ (Cyanotypie)",
+    };
+
+    for (const sub of ["01_raw", "02_edit", "03_export", "04_invertiert", "05_Folien"]) {
+      const files = detail.files?.[sub] || [];
+      if ((sub === "04_invertiert" || sub === "05_Folien") && files.length === 0) {
+        continue;
+      }
       const wrap = document.createElement("div");
       wrap.className = "sub-bucket";
       const name = document.createElement("div");
       name.className = "sub-bucket-name";
-      name.textContent = sub === "01_raw" ? "01_raw/ (schreibgeschützt)" : `${sub}/`;
+      name.textContent = subLabels[sub] || `${sub}/`;
       wrap.append(name);
 
-      const files = detail.files?.[sub] || [];
       if (files.length === 0) {
         const empty = document.createElement("div");
         empty.style.color = "var(--ink-tertiary)";
         empty.textContent = "— leer —";
         wrap.append(empty);
       } else {
-        const ul = document.createElement("ul");
-        ul.className = "sub-bucket-files";
         for (const f of files) {
-          const li = document.createElement("li");
-          li.textContent = `${f.name} (${formatBytes(f.size_bytes)})`;
-          ul.append(li);
+          const row = document.createElement("div");
+          row.className = "sub-file-row";
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "sub-file-btn";
+          btn.textContent = `${f.name} (${formatBytes(f.size_bytes)})`;
+          btn.title = f.is_image ? "In Vorschau anzeigen" : f.name;
+          if (f.is_image) {
+            btn.addEventListener("click", () => {
+              els.detailPreviewImg.src = thumbUrl(f.rel_path, 1200);
+              els.detailPreviewImg.hidden = false;
+              els.detailPreviewEmpty.hidden = true;
+            });
+            const opt = document.createElement("option");
+            opt.value = f.rel_path;
+            opt.textContent = `${sub}/${f.name}`;
+            els.scriptSourceFile.append(opt);
+          }
+
+          const dl = document.createElement("a");
+          dl.className = "sub-file-dl";
+          dl.href = `./api/file?path=${encodeURIComponent(f.rel_path)}`;
+          dl.textContent = "↓";
+          dl.title = `${f.name} herunterladen`;
+
+          row.append(btn, dl);
+          wrap.append(row);
         }
-        wrap.append(ul);
       }
       els.detailFilesList.append(wrap);
     }
@@ -723,6 +788,97 @@ function initApp() {
       els.btnMoveArtwork.disabled = false;
     }
   });
+
+  // Streaming file upload with live progress bar
+  els.btnUploadFile.addEventListener("click", () => {
+    if (!state.selectedArtwork) return;
+    const file = els.uploadFileInput.files?.[0];
+    if (!file) {
+      showToast("Bitte zuerst eine Datei auswählen.", true);
+      return;
+    }
+
+    const role = els.uploadRole.value;
+    const url =
+      `./api/artwork/upload?dir=${encodeURIComponent(state.selectedArtwork.rel_dir)}` +
+      `&role=${encodeURIComponent(role)}` +
+      `&filename=${encodeURIComponent(file.name)}`;
+
+    els.btnUploadFile.disabled = true;
+    els.uploadProgress.hidden = false;
+    els.uploadProgressBar.style.width = "0%";
+    els.uploadProgressText.textContent = "0 %";
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+        els.uploadProgressBar.style.width = `${pct}%`;
+        els.uploadProgressText.textContent = pct < 100 ? `${pct} %` : "Verarbeitet…";
+      }
+    };
+
+    xhr.onload = () => {
+      els.btnUploadFile.disabled = false;
+      els.uploadProgress.hidden = true;
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || "{}");
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        els.uploadFileInput.value = "";
+        state.selectedArtwork = data;
+        renderArtworkDetail(data);
+        const extra = data.generated_files?.length
+          ? ` + Folie: ${data.generated_files.join(", ")}`
+          : "";
+        showToast(`Hochgeladen: ${data.uploaded_file}${extra}`);
+      } else {
+        showToast(`Upload fehlgeschlagen: ${data.error || `HTTP ${xhr.status}`}`, true);
+      }
+    };
+
+    xhr.onerror = () => {
+      els.btnUploadFile.disabled = false;
+      els.uploadProgress.hidden = true;
+      showToast("Netzwerkfehler beim Hochladen.", true);
+    };
+
+    xhr.send(file);
+  });
+
+  async function runArtworkScript(action, btnEl) {
+    if (!state.selectedArtwork) return;
+    const oldText = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = "Verarbeitet…";
+    try {
+      const updated = await apiJson("./api/artwork/process-script", {
+        method: "POST",
+        body: JSON.stringify({
+          rel_dir: state.selectedArtwork.rel_dir,
+          action,
+          source_rel_path: els.scriptSourceFile.value || "",
+        }),
+      });
+      state.selectedArtwork = updated;
+      renderArtworkDetail(updated);
+      showToast(`Erzeugt: ${updated.generated_file}`);
+    } catch (err) {
+      showToast(`Verarbeitung fehlgeschlagen: ${err.message}`, true);
+    } finally {
+      btnEl.disabled = false;
+      btnEl.textContent = oldText;
+    }
+  }
+
+  els.btnRunInvert.addEventListener("click", () => runArtworkScript("invert", els.btnRunInvert));
+  els.btnRunFoil.addEventListener("click", () => runArtworkScript("foil", els.btnRunFoil));
 
   // -------------------------------------------------------------------
   // TAB 03: KATEGORIEN-VERWALTUNG

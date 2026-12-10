@@ -152,6 +152,29 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                         head_only=head_only,
                     )
                     return
+
+                if path == "/api/file":
+                    rel = (qs.get("path") or [""])[0]
+                    src = archive.resolve_safe_file(rel)
+                    ctype, _ = mimetypes.guess_type(str(src))
+                    if not ctype:
+                        ctype = "application/octet-stream"
+                    file_size = src.stat().st_size
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(file_size))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Content-Disposition", f'attachment; filename="{src.name}"')
+                    self.end_headers()
+                    if not head_only:
+                        with src.open("rb") as fh:
+                            while True:
+                                chunk = fh.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                    return
             except PermissionError as exc:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)}, head_only=head_only)
                 return
@@ -200,8 +223,25 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
             self._handle_get_or_head(head_only=True)
 
         def do_POST(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
             try:
+                if path == "/api/artwork/upload":
+                    rel_dir = (qs.get("dir") or [""])[0]
+                    role = (qs.get("role") or ["edit"])[0]
+                    filename = (qs.get("filename") or [""])[0]
+                    length = int(self.headers.get("Content-Length", "0"))
+                    result = archive.save_uploaded_file(
+                        rel_dir=rel_dir,
+                        role=role,
+                        filename=filename,
+                        stream=self.rfile,
+                        content_length=length,
+                    )
+                    self._send_json(HTTPStatus.CREATED, result)
+                    return
+
                 body = self._read_json_body()
                 if path == "/api/scans/process":
                     result = archive.process_scan(body)
@@ -213,6 +253,13 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     raw_year = body.get("target_year")
                     year = int(raw_year) if raw_year not in (None, "") else None
                     result = archive.move_artwork(rel_dir, target_group, target_year=year)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/artwork/process-script":
+                    rel_dir = str(body.get("rel_dir", "")).strip()
+                    action = str(body.get("action", "")).strip()
+                    src_rel = str(body.get("source_rel_path", "")).strip() or None
+                    result = archive.run_processor(rel_dir=rel_dir, action=action, source_rel_path=src_rel)
                     self._send_json(HTTPStatus.OK, result)
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

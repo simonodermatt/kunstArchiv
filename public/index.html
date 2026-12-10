@@ -31,7 +31,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
 
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=2" />
   </head>
   <body>
     <div class="app-shell">
@@ -411,6 +411,26 @@
                   </label>
                 </fieldset>
 
+                <fieldset class="field-group">
+                  <legend class="group-legend">6 · Automatische Verarbeitung nach Ablage</legend>
+                  <div class="check-stack">
+                    <label class="check-row">
+                      <input type="checkbox" id="p-auto-invert" name="auto_invert" />
+                      <span>
+                        <strong>Solargrafie invertieren</strong> → erzeugt Positiv in
+                        <code>04_invertiert/</code> (48-Bit + CLAHE)
+                      </span>
+                    </label>
+                    <label class="check-row">
+                      <input type="checkbox" id="p-auto-foil" name="auto_foil" />
+                      <span>
+                        <strong>Cyanotypie-Folie erstellen</strong> → Graustufen, Negativ,
+                        Kontrast 1.4, gespiegelt in <code>05_Folien/</code>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+
                 <div class="form-actions">
                   <button
                     type="submit"
@@ -466,6 +486,59 @@
                   <span class="preview-placeholder" id="detail-preview-empty">
                     Keine Bildvorschau
                   </span>
+                </div>
+
+                <div class="upload-box">
+                  <p class="group-legend">Datei zum Werk hochladen</p>
+                  <label class="field">
+                    <span>Was lädst du hoch?</span>
+                    <select id="upload-role">
+                      <option value="edit">Bearbeitet → 02_edit/</option>
+                      <option value="export">Export (Web / Druck) → 03_export/</option>
+                      <option value="foil_source">
+                        Vorlage für Folie → 02_edit/ + automatisch 05_Folien/
+                      </option>
+                      <option value="foil_direct">Fertige Folie direkt → 05_Folien/</option>
+                      <option value="raw">Weiteres Raw → 01_raw/ (ohne Überschreiben)</option>
+                    </select>
+                  </label>
+                  <input
+                    type="file"
+                    id="upload-file-input"
+                    class="file-input"
+                    aria-label="Datei auswählen"
+                  />
+                  <div class="upload-progress" id="upload-progress" hidden>
+                    <div class="upload-progress-bar" id="upload-progress-bar"></div>
+                    <span class="upload-progress-text" id="upload-progress-text">0 %</span>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-upload-file">
+                    Hochladen
+                  </button>
+                </div>
+
+                <div class="scripts-box">
+                  <p class="group-legend">Skripte ausführen</p>
+                  <label class="field">
+                    <span>Quelldatei</span>
+                    <select id="script-source-file"></select>
+                  </label>
+                  <div class="scripts-actions">
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      id="btn-run-invert"
+                    >
+                      Solargrafie invertieren → 04_invertiert/
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      id="btn-run-foil"
+                    >
+                      Cyanotypie-Folie → 05_Folien/
+                    </button>
+                  </div>
                 </div>
 
                 <div class="move-box">
@@ -716,6 +789,6 @@
       <option value="Rolle / Hängeleiste"></option>
     </datalist>
 
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./app.js?v=2"></script>
   </body>
 </html>

@@ -13,10 +13,20 @@ from typing import Any
 
 from .markdown_store import parse_info_md, render_info_md
 from .metadata import IMAGE_EXTENSIONS, PREVIEWABLE_EXTENSIONS, extract_file_metadata
+from .processors import process_cyanotypie_foil, process_solargrafie_invert
 
 SIMON_BIRTHDATE = date(1970, 11, 3)
 SCANS_DIR_NAME = "Scans_Eingang"
 SUBFOLDERS = ("01_raw", "02_edit", "03_export")
+ALL_SUBFOLDERS = ("01_raw", "02_edit", "03_export", "04_invertiert", "05_Folien")
+
+UPLOAD_ROLE_MAP = {
+    "raw": "01_raw",
+    "edit": "02_edit",
+    "export": "03_export",
+    "foil_source": "02_edit",
+    "foil_direct": "05_Folien",
+}
 
 READONLY_META_KEYS = {
     "raw_file",
@@ -376,6 +386,24 @@ class KunstArchive:
 
         shutil.move(str(src_file), str(raw_dest))
 
+        warnings: list[str] = []
+        generated_files: list[str] = []
+        if payload.get("auto_invert"):
+            try:
+                inv_path = process_solargrafie_invert(
+                    raw_dest, work_dir / "04_invertiert", base_stem=code_candidate
+                )
+                generated_files.append(inv_path.relative_to(work_dir).as_posix())
+            except Exception as exc:
+                warnings.append(f"Solargrafie-Invertierung: {exc}")
+
+        if payload.get("auto_foil"):
+            try:
+                foil_path = process_cyanotypie_foil(raw_dest, work_dir / "05_Folien")
+                generated_files.append(foil_path.relative_to(work_dir).as_posix())
+            except Exception as exc:
+                warnings.append(f"Cyanotypie-Folie: {exc}")
+
         meta = self._build_metadata_dict(
             payload=payload,
             artwork_code=code_candidate,
@@ -388,15 +416,20 @@ class KunstArchive:
         description_de = str(payload.get("description_de", "")).strip()
         _write_text_atomic(work_dir / "info.md", render_info_md(meta, description_de))
 
-        return self.get_artwork(work_dir.relative_to(self.kunst_root).as_posix())
+        result = self.get_artwork(work_dir.relative_to(self.kunst_root).as_posix())
+        if generated_files:
+            result["generated_files"] = generated_files
+        if warnings:
+            result["processing_warnings"] = warnings
+        return result
 
     # ------------------------------------------------------------------
     # Archive Browser, Detail, Edit & Move
     # ------------------------------------------------------------------
 
     def _find_preview_file(self, work_dir: Path) -> Path | None:
-        # Prefer 03_export -> 02_edit -> 01_raw -> root image
-        for sub in ("03_export", "02_edit", "01_raw"):
+        # Prefer 03_export -> 04_invertiert -> 02_edit -> 05_Folien -> 01_raw -> root image
+        for sub in ("03_export", "04_invertiert", "02_edit", "05_Folien", "01_raw"):
             sub_dir = work_dir / sub
             if sub_dir.is_dir():
                 for f in sorted(sub_dir.iterdir()):
@@ -408,8 +441,8 @@ class KunstArchive:
         return None
 
     def _list_work_files(self, work_dir: Path) -> dict[str, list[dict[str, Any]]]:
-        buckets: dict[str, list[dict[str, Any]]] = {sub: [] for sub in SUBFOLDERS}
-        for sub in SUBFOLDERS:
+        buckets: dict[str, list[dict[str, Any]]] = {sub: [] for sub in ALL_SUBFOLDERS}
+        for sub in ALL_SUBFOLDERS:
             sub_dir = work_dir / sub
             if not sub_dir.is_dir():
                 continue
@@ -625,6 +658,128 @@ class KunstArchive:
         _write_text_atomic(new_info_md, render_info_md(meta, desc))
 
         return self.get_artwork(dest_dir.relative_to(self.kunst_root).as_posix())
+
+    def save_uploaded_file(
+        self,
+        rel_dir: str,
+        role: str,
+        filename: str,
+        stream: Any,
+        content_length: int,
+    ) -> dict[str, Any]:
+        """Stream an uploaded file safely into an artwork subfolder (never overwrites existing files)."""
+        work_dir = _resolve_under(self.kunst_root, rel_dir)
+        if not self._is_artwork_dir(work_dir):
+            raise FileNotFoundError("Werk-Ordner nicht gefunden.")
+
+        role_clean = (role or "").strip().lower()
+        if role_clean not in UPLOAD_ROLE_MAP:
+            raise ValueError(f"Unbekannte Upload-Art: {role}")
+
+        safe_name = Path((filename or "").strip()).name
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", safe_name).strip(" .")
+        if not safe_name:
+            raise ValueError("Dateiname fehlt oder ist ungültig.")
+
+        if content_length <= 0:
+            raise ValueError("Leere Datei kann nicht hochgeladen werden.")
+
+        target_sub = UPLOAD_ROLE_MAP[role_clean]
+        target_dir = work_dir / target_sub
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        stem = Path(safe_name).stem
+        ext = Path(safe_name).suffix
+        dest = target_dir / safe_name
+        idx = 2
+        while dest.exists():
+            dest = target_dir / f"{stem}_{idx}{ext}"
+            idx += 1
+
+        tmp_dest = target_dir / f".upload_{os.getpid()}_{dest.name}.tmp"
+        remaining = content_length
+        chunk_size = 1024 * 1024  # 1 MB streaming chunks
+        try:
+            with tmp_dest.open("wb") as out:
+                while remaining > 0:
+                    chunk = stream.read(min(chunk_size, remaining))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            if remaining != 0:
+                raise ValueError("Upload unvollständig übertragen.")
+            os.replace(tmp_dest, dest)
+        except Exception:
+            tmp_dest.unlink(missing_ok=True)
+            raise
+
+        generated_files: list[str] = []
+        if role_clean == "foil_source":
+            foil_path = process_cyanotypie_foil(dest, work_dir / "05_Folien")
+            generated_files.append(foil_path.relative_to(work_dir).as_posix())
+
+        result = self.get_artwork(work_dir.relative_to(self.kunst_root).as_posix())
+        result["uploaded_file"] = dest.relative_to(work_dir).as_posix()
+        if generated_files:
+            result["generated_files"] = generated_files
+        return result
+
+    def run_processor(
+        self,
+        rel_dir: str,
+        action: str,
+        source_rel_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Run Solargrafie inversion (-> 04_invertiert/) or Cyanotypie foil (-> 05_Folien/) on an artwork file."""
+        work_dir = _resolve_under(self.kunst_root, rel_dir)
+        if not self._is_artwork_dir(work_dir):
+            raise FileNotFoundError("Werk-Ordner nicht gefunden.")
+
+        act = (action or "").strip().lower()
+        if act not in ("invert", "foil"):
+            raise ValueError(f"Unbekannte Aktion: {action}")
+
+        src_file: Path | None = None
+        if source_rel_path:
+            candidate = _resolve_under(self.kunst_root, source_rel_path)
+            try:
+                candidate.relative_to(work_dir)
+            except ValueError as exc:
+                raise PermissionError("Quelldatei gehört nicht zu diesem Werk.") from exc
+            if not candidate.is_file():
+                raise FileNotFoundError("Quelldatei nicht gefunden.")
+            src_file = candidate
+        else:
+            search_order = ("01_raw", "02_edit") if act == "invert" else ("02_edit", "01_raw", "03_export")
+            for sub in search_order:
+                sub_dir = work_dir / sub
+                if sub_dir.is_dir():
+                    for f in sorted(sub_dir.iterdir()):
+                        if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in IMAGE_EXTENSIONS:
+                            src_file = f
+                            break
+                if src_file:
+                    break
+
+        if not src_file:
+            raise FileNotFoundError("Keine geeignete Bilddatei im Werk-Ordner gefunden.")
+
+        info_md = work_dir / "info.md"
+        base_stem = src_file.stem
+        if info_md.is_file():
+            meta, _ = parse_info_md(info_md.read_text(encoding="utf-8", errors="replace"))
+            if meta.get("artwork_code"):
+                base_stem = str(meta["artwork_code"])
+
+        if act == "invert":
+            out_path = process_solargrafie_invert(src_file, work_dir / "04_invertiert", base_stem=base_stem)
+        else:
+            out_path = process_cyanotypie_foil(src_file, work_dir / "05_Folien")
+
+        result = self.get_artwork(work_dir.relative_to(self.kunst_root).as_posix())
+        result["generated_file"] = out_path.relative_to(work_dir).as_posix()
+        return result
 
     def resolve_safe_file(self, rel_path: str) -> Path:
         target = _resolve_under(self.kunst_root, rel_path)
