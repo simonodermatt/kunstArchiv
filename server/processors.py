@@ -55,11 +55,12 @@ def process_solargrafie_invert(source_path: Path, output_dir: Path, base_stem: s
 
     # 4. Per-channel 2–98% percentile stretch in original bit depth
     def stretch_channel(channel: "np.ndarray", lower_p: float = 2.0, upper_p: float = 98.0) -> "np.ndarray":
-        min_p = np.percentile(channel, lower_p)
-        max_p = np.percentile(channel, upper_p)
+        min_p = float(np.percentile(channel, lower_p))
+        max_p = float(np.percentile(channel, upper_p))
         if max_p == min_p:
             return channel.astype(np.float32)
-        return np.clip((channel.astype(np.float32) - min_p) * (max_val / (max_p - min_p)), 0.0, max_val)
+        stretched = np.clip((channel.astype(np.float32) - min_p) * (max_val / (max_p - min_p)), 0.0, max_val)
+        return stretched.astype(np.float32)
 
     r, g, b = cv2.split(inverted_img)
     r_s = stretch_channel(r)
