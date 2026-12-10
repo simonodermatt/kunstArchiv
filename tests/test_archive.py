@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Comprehensive unit, EXIF/GPS, filesystem-safety, API, and live HTTPS tests for kunstArchiv."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import shutil
+import ssl
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from server.archive import (  # noqa: E402
+    KunstArchive,
+    calculate_artwork_code,
+    calculate_days_since_birth,
+    slugify_title,
+)
+from server.app import create_server  # noqa: E402
+from server.markdown_store import parse_info_md, render_info_md  # noqa: E402
+from server.metadata import extract_file_metadata, generate_thumbnail  # noqa: E402
+
+
+def create_sample_jpeg_with_exif(dest: Path) -> None:
+    """Create a real JPEG with EXIF camera, DateTimeOriginal, and Luzern GPS coordinates."""
+    img = Image.new("RGB", (640, 480), (40, 90, 140))
+    exif = Image.Exif()
+    exif[271] = "Leica"  # Make
+    exif[272] = "Q3"  # Model
+    exif[306] = "2026:06:21 14:30:00"  # DateTime
+    exif[0x8769] = {36867: "2026:06:21 14:30:00"}  # DateTimeOriginal
+    exif[0x8825] = {
+        1: "N",
+        2: (47.0, 3.0, 0.72),  # 47.0502° N
+        3: "E",
+        4: (8.0, 18.0, 33.48),  # 8.3093° E
+    }
+    img.save(dest, format="JPEG", dpi=(300, 300), exif=exif.tobytes())
+
+
+def create_sample_16bit_tiff(dest: Path) -> None:
+    """Create a 16-bit grayscale TIFF simulating a high-bit-depth scan."""
+    img = Image.new("I;16", (320, 240), 32000)
+    img.save(dest, format="TIFF", dpi=(1200, 1200))
+
+
+class FormulaAndMarkdownTests(unittest.TestCase):
+    def test_days_since_birth_matches_endless(self) -> None:
+        self.assertEqual(calculate_days_since_birth("1970-11-03"), (0, 1970))
+        self.assertEqual(calculate_days_since_birth("1970-11-04"), (1, 1970))
+        self.assertEqual(calculate_days_since_birth("2026-12-10"), (20491, 2026))
+        self.assertEqual(calculate_artwork_code("SOL", "2026-12-10"), ("SOL_20491", 20491, 2026))
+        self.assertEqual(calculate_artwork_code("pen", "2026-12-10"), ("PEN_20491", 20491, 2026))
+
+    def test_rejects_missing_or_invalid_dates(self) -> None:
+        for bad in ("", "2026-13-01", "1969-01-01", "10.12.2026"):
+            with self.assertRaises(ValueError):
+                calculate_days_since_birth(bad)
+
+    def test_slugify_german_umlauts(self) -> None:
+        self.assertEqual(slugify_title("Luzern See · Frühling & Öl"), "Luzern-See-Fruehling-Oel")
+        self.assertEqual(slugify_title("Großstadt"), "Grossstadt")
+
+    def test_info_md_roundtrip(self) -> None:
+        meta = {
+            "artwork_code": "SOL_20491",
+            "days_since_birth": 20491,
+            "created_date": "2026-12-10",
+            "created_year": 2026,
+            "category": "solargraphy",
+            "folder_group": "Solargrafie",
+            "title_de": "Luzern: See & Licht",
+            "price_chf": 290.5,
+            "is_published": False,
+            "tags": ["sommer", "luzern"],
+        }
+        notes = "Belichtet über 6 Monate am Vierwaldstättersee.\nZweite Zeile."
+        md = render_info_md(meta, notes)
+        parsed_meta, parsed_notes = parse_info_md(md)
+        self.assertEqual(parsed_meta["artwork_code"], "SOL_20491")
+        self.assertEqual(parsed_meta["days_since_birth"], 20491)
+        self.assertEqual(parsed_meta["title_de"], "Luzern: See & Licht")
+        self.assertEqual(parsed_meta["price_chf"], 290.5)
+        self.assertEqual(parsed_meta["is_published"], False)
+        self.assertEqual(parsed_meta["tags"], ["sommer", "luzern"])
+        self.assertEqual(parsed_notes, notes)
+
+
+class MetadataAndThumbnailTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="kunstarchiv_meta_"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_extracts_exif_and_gps_from_jpeg(self) -> None:
+        jpg = self.tmp / "foto.jpg"
+        create_sample_jpeg_with_exif(jpg)
+        meta = extract_file_metadata(jpg)
+        self.assertEqual(meta["width_px"], 640)
+        self.assertEqual(meta["height_px"], 480)
+        self.assertEqual(meta["dpi"], 300)
+        self.assertEqual(meta["exif_date"], "2026-06-21")
+        self.assertIn("Leica", meta["exif_camera"])
+        self.assertAlmostEqual(meta["gps_lat"], 47.0502, places=3)
+        self.assertAlmostEqual(meta["gps_lon"], 8.3093, places=3)
+        self.assertIn("47.0502", meta["coordinates"])
+
+    def test_generates_thumbnails_for_jpeg_and_16bit_tiff(self) -> None:
+        jpg = self.tmp / "foto.jpg"
+        tif = self.tmp / "scan.tif"
+        cache = self.tmp / "thumbs"
+        create_sample_jpeg_with_exif(jpg)
+        create_sample_16bit_tiff(tif)
+
+        t1 = generate_thumbnail(jpg, cache, max_size=300)
+        t2 = generate_thumbnail(tif, cache, max_size=300)
+        self.assertIsNotNone(t1)
+        self.assertIsNotNone(t2)
+        self.assertTrue(t1.is_file())
+        self.assertTrue(t2.is_file())
+        with Image.open(t2) as im:
+            self.assertEqual(im.format, "JPEG")
+            self.assertLessEqual(max(im.size), 300)
+
+
+class ArchiveWorkflowAndApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ["KUNSTARCHIV_QUIET"] = "1"
+        self.tmp = Path(tempfile.mkdtemp(prefix="kunstarchiv_e2e_"))
+        self.kunst_root = self.tmp / "Kunst"
+        self.state_dir = self.tmp / "state"
+        for sub in ("Scans_Eingang", "Solargrafie", "Bilder_Zeichnungen", "Portfolio_Ausstellungen"):
+            (self.kunst_root / sub).mkdir(parents=True)
+
+        create_sample_16bit_tiff(self.kunst_root / "Scans_Eingang" / "raw_scan_01.tif")
+        create_sample_jpeg_with_exif(self.kunst_root / "Scans_Eingang" / "raw_scan_02.jpg")
+
+        self.server = create_server(
+            host="127.0.0.1",
+            port=0,
+            public_dir=ROOT_DIR / "public",
+            kunst_root=self.kunst_root,
+            state_dir=self.state_dir,
+            default_categories_path=ROOT_DIR / "config" / "categories.json",
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _req(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict, bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            headers = {}
+            data = None
+            if body is not None:
+                data = json.dumps(body).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, raw
+        finally:
+            conn.close()
+
+    def test_default_categories_use_pen_prefix_and_can_be_updated(self) -> None:
+        st, _, raw = self._req("GET", "/api/categories")
+        self.assertEqual(st, 200)
+        cfg = json.loads(raw)
+        drawing = next(c for c in cfg["categories"] if c["slug"] == "drawing")
+        self.assertEqual(drawing["prefix"], "PEN")
+
+        # Add a new custom category via PUT
+        updated_cats = cfg["categories"] + [
+            {
+                "slug": "oel",
+                "prefix": "OEL",
+                "name_de": "Ölmalerei",
+                "default_folder_group": "Bilder_Zeichnungen",
+                "show_photo_fields": False,
+                "is_active": True,
+            }
+        ]
+        st, _, raw = self._req("PUT", "/api/categories", {"categories": updated_cats})
+        self.assertEqual(st, 200)
+        saved = json.loads(raw)
+        self.assertTrue(any(c["prefix"] == "OEL" for c in saved["categories"]))
+
+    def test_full_scan_process_collision_edit_and_move_workflow(self) -> None:
+        # 1. List scans
+        st, _, raw = self._req("GET", "/api/scans")
+        self.assertEqual(st, 200)
+        scans = json.loads(raw)["scans"]
+        self.assertEqual(len(scans), 2)
+
+        # 2. Missing created_date MUST be rejected
+        st, _, _ = self._req(
+            "POST",
+            "/api/scans/process",
+            {"rel_path": "Scans_Eingang/raw_scan_01.tif", "category": "solargraphy", "created_date": ""},
+        )
+        self.assertEqual(st, 400)
+
+        # 3. Process first scan -> Solargrafie/2026/SOL_20491_Luzern-See/
+        st, _, raw = self._req(
+            "POST",
+            "/api/scans/process",
+            {
+                "rel_path": "Scans_Eingang/raw_scan_01.tif",
+                "category": "solargraphy",
+                "folder_group": "Solargrafie",
+                "created_date": "2026-12-10",
+                "title_de": "Luzern See",
+                "medium": "Lochkamera, Fotopapier",
+                "dimensions_mm": "180 x 240 mm",
+                "location_name": "Luzern",
+                "exposure_time": "6 Monate",
+                "price_chf": 320,
+                "description_de": "Erster Rohscan vom See.",
+            },
+        )
+        self.assertEqual(st, 201)
+        created = json.loads(raw)
+        self.assertEqual(created["rel_dir"], "Solargrafie/2026/SOL_20491_Luzern-See")
+        self.assertEqual(created["meta"]["artwork_code"], "SOL_20491")
+        self.assertEqual(created["meta"]["days_since_birth"], 20491)
+        self.assertEqual(created["meta"]["raw_file"], "01_raw/SOL_20491.tif")
+
+        work_dir = self.kunst_root / created["rel_dir"]
+        self.assertTrue((work_dir / "01_raw" / "SOL_20491.tif").is_file())
+        self.assertTrue((work_dir / "02_edit").is_dir())
+        self.assertTrue((work_dir / "03_export").is_dir())
+        self.assertTrue((work_dir / "info.md").is_file())
+        self.assertFalse((self.kunst_root / "Scans_Eingang" / "raw_scan_01.tif").exists())
+
+        # 4. Same date + same title collision MUST NOT overwrite 01_raw!
+        st, _, raw = self._req(
+            "POST",
+            "/api/scans/process",
+            {
+                "rel_path": "Scans_Eingang/raw_scan_02.jpg",
+                "category": "solargraphy",
+                "folder_group": "Solargrafie",
+                "created_date": "2026-12-10",
+                "title_de": "Luzern See",
+            },
+        )
+        self.assertEqual(st, 201)
+        second = json.loads(raw)
+        self.assertEqual(second["meta"]["artwork_code"], "SOL_20491_2")
+        self.assertTrue((work_dir / "01_raw" / "SOL_20491.tif").is_file())
+        self.assertTrue((self.kunst_root / second["rel_dir"] / "01_raw" / "SOL_20491_2.jpg").is_file())
+
+        # 5. Edit artwork info.md without touching 01_raw
+        st, _, raw = self._req(
+            "PUT",
+            "/api/artwork",
+            {
+                "rel_dir": created["rel_dir"],
+                "category": "solargraphy",
+                "created_date": "2026-12-10",
+                "title_de": "Luzern See (Final)",
+                "status": "available",
+                "price_chf": 380,
+                "description_de": "Aktualisierte Notiz.",
+            },
+        )
+        self.assertEqual(st, 200)
+        edited = json.loads(raw)
+        self.assertEqual(edited["meta"]["title_de"], "Luzern See (Final)")
+        self.assertEqual(edited["meta"]["price_chf"], 380)
+        self.assertEqual(edited["meta"]["raw_file"], "01_raw/SOL_20491.tif")
+        self.assertEqual(edited["description_de"], "Aktualisierte Notiz.")
+
+        # 6. Move artwork folder to Portfolio_Ausstellungen
+        st, _, raw = self._req(
+            "POST",
+            "/api/artwork/move",
+            {"rel_dir": created["rel_dir"], "target_group": "Portfolio_Ausstellungen"},
+        )
+        self.assertEqual(st, 200)
+        moved = json.loads(raw)
+        self.assertEqual(moved["rel_dir"], "Portfolio_Ausstellungen/SOL_20491_Luzern-See")
+        self.assertEqual(moved["meta"]["folder_group"], "Portfolio_Ausstellungen")
+        self.assertFalse(work_dir.exists())
+        self.assertTrue((self.kunst_root / moved["rel_dir"] / "01_raw" / "SOL_20491.tif").is_file())
+
+    def test_blocks_path_traversal(self) -> None:
+        for bad in (
+            "/api/scan?path=../etc/passwd",
+            "/api/artwork?dir=../../etc",
+            "/api/thumbnail?path=../../etc/passwd",
+            "/../server/app.py",
+        ):
+            st, _, _ = self._req("GET", bad)
+            self.assertIn(st, (403, 404), f"Expected 403/404 for {bad}, got {st}")
+
+
+class LiveHttpsDeploymentTests(unittest.TestCase):
+    def test_live_https_8444_with_root_ca(self) -> None:
+        ca_path = Path("/home/ods/.local/share/mkcert/rootCA.pem")
+        ctx = ssl.create_default_context(cafile=str(ca_path))
+        conn = http.client.HTTPSConnection("192.168.0.165", 8444, context=ctx, timeout=5)
+        try:
+            conn.request("GET", "/api/health")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(json.loads(resp.read()), {"status": "ok"})
+
+            conn.request("GET", "/api/categories")
+            resp = conn.getresponse()
+            cats = json.loads(resp.read())["categories"]
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(any(c["prefix"] == "PEN" for c in cats))
+            self.assertTrue(any(c["prefix"] == "SOL" for c in cats))
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1 @@
+"""kunstArchiv backend package."""

@@ -1,0 +1,91 @@
+{
+  "folderGroups": [
+    {
+      "id": "Solargrafie",
+      "label": "Solargrafie",
+      "useYearFolder": true
+    },
+    {
+      "id": "Bilder_Zeichnungen",
+      "label": "Bilder & Zeichnungen",
+      "useYearFolder": true
+    },
+    {
+      "id": "Portfolio_Ausstellungen",
+      "label": "Portfolio & Ausstellungen",
+      "useYearFolder": false
+    }
+  ],
+  "categories": [
+    {
+      "slug": "drawing",
+      "prefix": "PEN",
+      "name_de": "Farbstift-Original",
+      "name_en": "Colored Pencil Original",
+      "default_folder_group": "Bilder_Zeichnungen",
+      "show_photo_fields": false,
+      "sort_order": 10,
+      "is_active": true
+    },
+    {
+      "slug": "print",
+      "prefix": "PRT",
+      "name_de": "Print / Fine-Art-Print",
+      "name_en": "Fine Art Print",
+      "default_folder_group": "Bilder_Zeichnungen",
+      "show_photo_fields": false,
+      "sort_order": 20,
+      "is_active": true
+    },
+    {
+      "slug": "cyanotype",
+      "prefix": "CYA",
+      "name_de": "Cyanotypie",
+      "name_en": "Cyanotype",
+      "default_folder_group": "Bilder_Zeichnungen",
+      "show_photo_fields": true,
+      "sort_order": 30,
+      "is_active": true
+    },
+    {
+      "slug": "solargraphy",
+      "prefix": "SOL",
+      "name_de": "Solargraphie",
+      "name_en": "Solargraphy",
+      "default_folder_group": "Solargrafie",
+      "show_photo_fields": true,
+      "sort_order": 40,
+      "is_active": true
+    },
+    {
+      "slug": "pinhole",
+      "prefix": "PIN",
+      "name_de": "Pinhole-Fotografie",
+      "name_en": "Pinhole Photography",
+      "default_folder_group": "Solargrafie",
+      "show_photo_fields": true,
+      "sort_order": 50,
+      "is_active": true
+    },
+    {
+      "slug": "relief_3d",
+      "prefix": "REL",
+      "name_de": "3D-Relief & Blattgold",
+      "name_en": "3D Relief & Gold Leaf",
+      "default_folder_group": "Bilder_Zeichnungen",
+      "show_photo_fields": false,
+      "sort_order": 60,
+      "is_active": true
+    },
+    {
+      "slug": "mixed_media",
+      "prefix": "MIX",
+      "name_de": "Mixed Media / Hybrid",
+      "name_en": "Mixed Media / Hybrid",
+      "default_folder_group": "Bilder_Zeichnungen",
+      "show_photo_fields": false,
+      "sort_order": 70,
+      "is_active": true
+    }
+  ]
+}

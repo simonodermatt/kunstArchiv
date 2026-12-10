@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>kunstArchiv · sdev</title>
+    <meta
+      name="description"
+      content="Lokale Kunstwerke-Verwaltung für Scans, EXIF/GPS-Daten, Werk-IDs und Archiv auf sdev."
+    />
+
+    <meta
+      name="theme-color"
+      content="#FAFAFA"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0E0E0E"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="kunstArchiv" />
+
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="header-inner">
+          <div>
+            <h1 class="app-title">kunstArchiv</h1>
+            <p class="app-subtitle">Werkverwaltung · /mnt/music/Kunst</p>
+          </div>
+          <div class="header-actions">
+            <button
+              type="button"
+              class="btn btn-outline"
+              id="install-btn"
+              hidden
+            >
+              Installieren
+            </button>
+            <a class="btn btn-ghost" href="https://192.168.0.165">
+              ← myHome
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <nav class="tab-bar" aria-label="Hauptnavigation">
+        <button
+          type="button"
+          class="tab-btn is-active"
+          data-tab="inbox"
+          aria-selected="true"
+        >
+          <span class="tab-idx">01</span>
+          <span>Eingang</span>
+          <span class="tab-count" id="count-inbox">00</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          data-tab="archive"
+          aria-selected="false"
+        >
+          <span class="tab-idx">02</span>
+          <span>Archiv</span>
+          <span class="tab-count" id="count-archive">00</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          data-tab="categories"
+          aria-selected="false"
+        >
+          <span class="tab-idx">03</span>
+          <span>Kategorien</span>
+          <span class="tab-count" id="count-categories">00</span>
+        </button>
+      </nav>
+
+      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+      <main class="main-content">
+        <!-- ============================================================ -->
+        <!-- TAB 01: SCAN-EINGANG                                         -->
+        <!-- ============================================================ -->
+        <section class="tab-panel" id="panel-inbox">
+          <div id="inbox-list-view">
+            <div class="toolbar">
+              <span class="section-label">SCANS_EINGANG</span>
+              <button type="button" class="btn btn-ghost" id="btn-refresh-inbox">
+                ↻ Aktualisieren
+              </button>
+            </div>
+            <div class="empty-state" id="inbox-empty" hidden>
+              <p class="empty-title">Keine Dateien im Scan-Eingang</p>
+              <p class="empty-sub">
+                Lege Scans oder Fotos über FileBrowser in <code>Scans_Eingang</code> ab.
+              </p>
+            </div>
+            <ol class="item-list" id="inbox-list"></ol>
+          </div>
+
+          <div id="inbox-process-view" hidden>
+            <div class="toolbar">
+              <button type="button" class="btn btn-ghost" id="btn-back-inbox">
+                ← Zurück zum Eingang
+              </button>
+              <span class="mono-meta" id="process-filename"></span>
+            </div>
+
+            <div class="editor-grid">
+              <aside class="preview-col">
+                <div class="preview-frame" id="process-preview-frame">
+                  <img id="process-preview-img" alt="Vorschau" hidden />
+                  <span class="preview-placeholder" id="process-preview-empty">
+                    Keine Bildvorschau
+                  </span>
+                </div>
+                <dl class="meta-kv" id="process-file-meta"></dl>
+                <div class="exif-actions" id="process-exif-actions" hidden>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    id="btn-use-exif-date"
+                  >
+                    EXIF-Datum übernehmen
+                  </button>
+                </div>
+              </aside>
+
+              <form class="form-col" id="process-form" novalidate>
+                <div class="code-banner" id="process-code-banner">
+                  <div class="code-banner-row">
+                    <span class="code-label">WERK-ID (SEIT 03.11.1970)</span>
+                    <span class="code-value" id="preview-code-value">—</span>
+                  </div>
+                  <div class="code-path" id="preview-target-path">
+                    Bitte zuerst Erstellungsdatum angeben
+                  </div>
+                </div>
+
+                <fieldset class="field-group">
+                  <legend class="group-legend">1 · Ablage &amp; Pflichtangaben</legend>
+                  <div class="fields-grid">
+                    <label class="field">
+                      <span>Kategorie *</span>
+                      <select id="p-category" name="category" required></select>
+                    </label>
+                    <label class="field">
+                      <span>Ablage-Ordner *</span>
+                      <select id="p-folder-group" name="folder_group" required></select>
+                    </label>
+                    <label class="field">
+                      <span>Erstellungsdatum * (Pflicht)</span>
+                      <input type="date" id="p-created-date" name="created_date" required />
+                    </label>
+                    <label class="field">
+                      <span>Name / Titel (DE)</span>
+                      <input
+                        type="text"
+                        id="p-title-de"
+                        name="title_de"
+                        placeholder="z. B. Luzern See"
+                      />
+                    </label>
+                  </div>
+                </fieldset>
+
+                <fieldset class="field-group">
+                  <legend class="group-legend">2 · Werk-Angaben (endless)</legend>
+                  <div class="fields-grid">
+                    <label class="field field-span-2">
+                      <span>Medium / Technik</span>
+                      <input
+                        type="text"
+                        id="p-medium"
+                        name="medium"
+                        placeholder="z. B. Polychromos auf Bütten, Cyanotypie, Lochkamera"
+                      />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Material / Träger &amp; Gewicht</span>
+                      <input
+                        type="text"
+                        id="p-material-spec"
+                        name="material_spec"
+                        placeholder="z. B. 300 g/m² Arches Bütten, Ilford Fotopapier"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Dimensionen (mm)</span>
+                      <input
+                        type="text"
+                        id="p-dimensions-mm"
+                        name="dimensions_mm"
+                        placeholder="148 x 210 mm"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Format-Label</span>
+                      <input
+                        type="text"
+                        id="p-format-label"
+                        name="format_label"
+                        placeholder="A5, A4 …"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Rahmung / Präsentation</span>
+                      <input
+                        type="text"
+                        id="p-framing-status"
+                        name="framing_status"
+                        list="framing-presets"
+                        value="Ohne Rahmen"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Farbstimmung</span>
+                      <input
+                        type="text"
+                        id="p-color-mood"
+                        name="color_mood"
+                        placeholder="z. B. Preussischblau & Feingold"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Serie</span>
+                      <input type="text" id="p-series-name" name="series_name" />
+                    </label>
+                    <label class="field">
+                      <span>Titel (EN)</span>
+                      <input type="text" id="p-title-en" name="title_en" />
+                    </label>
+                  </div>
+                </fieldset>
+
+                <details class="field-group details-group" id="p-photo-details">
+                  <summary class="group-legend">
+                    3 · Foto- &amp; Solargrafie-Angaben (EXIF / Ort / Belichtung)
+                  </summary>
+                  <div class="fields-grid">
+                    <label class="field">
+                      <span>Standort / Ort</span>
+                      <input
+                        type="text"
+                        id="p-location-name"
+                        name="location_name"
+                        placeholder="z. B. Luzern See"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>GPS-Koordinaten</span>
+                      <input
+                        type="text"
+                        id="p-coordinates"
+                        name="coordinates"
+                        placeholder="47.050200, 8.309300"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Belichtung Start</span>
+                      <input type="date" id="p-exposure-start" name="exposure_start" />
+                    </label>
+                    <label class="field">
+                      <span>Belichtung Ende</span>
+                      <input type="date" id="p-exposure-end" name="exposure_end" />
+                    </label>
+                    <label class="field">
+                      <span>Belichtungszeit (Text)</span>
+                      <input
+                        type="text"
+                        id="p-exposure-time"
+                        name="exposure_time"
+                        placeholder="z. B. 6 Monate / 182 Tage"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Dose / Kamera</span>
+                      <input
+                        type="text"
+                        id="p-camera-can"
+                        name="camera_can"
+                        placeholder="z. B. Aludose 500 ml"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Lochgröße / Blende</span>
+                      <input
+                        type="text"
+                        id="p-aperture"
+                        name="aperture"
+                        placeholder="f/138 (0.25mm Pinhole)"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>UV-Quelle / Licht</span>
+                      <input type="text" id="p-uv-source" name="uv_source" />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Solargrafie-Map-ID</span>
+                      <input
+                        type="text"
+                        id="p-solargraphy-map-id"
+                        name="solargraphy_map_id"
+                      />
+                    </label>
+                  </div>
+                </details>
+
+                <details class="field-group details-group">
+                  <summary class="group-legend">
+                    4 · Edition, Preis &amp; Status (endless)
+                  </summary>
+                  <div class="fields-grid">
+                    <label class="field">
+                      <span>Status</span>
+                      <select id="p-status" name="status">
+                        <option value="draft">Entwurf (draft)</option>
+                        <option value="available">Verfügbar (available)</option>
+                        <option value="reserved">Reserviert (reserved)</option>
+                        <option value="sold">Verkauft (sold)</option>
+                        <option value="not_for_sale">Nur Archiv / Ausstellung</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Preis (CHF)</span>
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0"
+                        id="p-price-chf"
+                        name="price_chf"
+                        placeholder="290.00"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Editionstyp</span>
+                      <select id="p-edition-type" name="edition_type">
+                        <option value="original">Unikat (original)</option>
+                        <option value="limited_edition">Kleinedition (limited_edition)</option>
+                        <option value="open_print">Offener Print (open_print)</option>
+                        <option value="drop_bundle">Set / Bundle (drop_bundle)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Versandkategorie</span>
+                      <select id="p-shipping-category" name="shipping_category">
+                        <option value="flat_a5">Flach A5</option>
+                        <option value="flat_a3">Flach A3</option>
+                        <option value="tube_oversize">Rolle / Übergröße</option>
+                        <option value="wood_crate">Holzkiste</option>
+                        <option value="pickup_only">Nur Abholung</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Edition Total</span>
+                      <input
+                        type="number"
+                        min="1"
+                        id="p-edition-size"
+                        name="edition_size"
+                        value="1"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Noch verfügbar</span>
+                      <input
+                        type="number"
+                        min="0"
+                        id="p-edition-remaining"
+                        name="edition_remaining"
+                        value="1"
+                      />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Tags (kommagetrennt)</span>
+                      <input
+                        type="text"
+                        id="p-tags"
+                        name="tags"
+                        placeholder="sommer, luzern, lochkamera"
+                      />
+                    </label>
+                  </div>
+                </details>
+
+                <fieldset class="field-group">
+                  <legend class="group-legend">5 · Beschreibung &amp; Notizen (info.md)</legend>
+                  <label class="field">
+                    <span>Werkbeschreibung / Labor-Notizen</span>
+                    <textarea
+                      id="p-description-de"
+                      name="description_de"
+                      rows="4"
+                      placeholder="Entstehungsgeschichte, Papier, Licht, Ausstellungen …"
+                    ></textarea>
+                  </label>
+                </fieldset>
+
+                <div class="form-actions">
+                  <button
+                    type="submit"
+                    class="btn btn-primary"
+                    id="btn-submit-process"
+                    disabled
+                  >
+                    OK · Ordner erstellen &amp; ablegen
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- TAB 02: ARCHIV-BROWSER & BEARBEITEN / VERSCHIEBEN            -->
+        <!-- ============================================================ -->
+        <section class="tab-panel" id="panel-archive" hidden>
+          <div id="archive-list-view">
+            <div class="filter-bar">
+              <div class="filter-pills" id="archive-group-pills"></div>
+              <input
+                type="search"
+                class="search-input"
+                id="archive-search"
+                placeholder="Suchen (ID, Titel, Ort, Technik …)"
+                aria-label="Archiv durchsuchen"
+              />
+            </div>
+
+            <div class="empty-state" id="archive-empty" hidden>
+              <p class="empty-title">Keine Werke gefunden</p>
+              <p class="empty-sub">
+                Verarbeite zuerst einen Scan im Eingang oder ändere den Filter.
+              </p>
+            </div>
+            <ol class="item-list" id="archive-list"></ol>
+          </div>
+
+          <div id="archive-detail-view" hidden>
+            <div class="toolbar">
+              <button type="button" class="btn btn-ghost" id="btn-back-archive">
+                ← Zurück zum Archiv
+              </button>
+              <span class="mono-meta" id="detail-rel-dir"></span>
+            </div>
+
+            <div class="editor-grid">
+              <aside class="preview-col">
+                <div class="preview-frame">
+                  <img id="detail-preview-img" alt="Werkvorschau" hidden />
+                  <span class="preview-placeholder" id="detail-preview-empty">
+                    Keine Bildvorschau
+                  </span>
+                </div>
+
+                <div class="move-box">
+                  <p class="group-legend">Ordner in andere Ablage verschieben</p>
+                  <div class="move-controls">
+                    <select id="move-target-group" aria-label="Ziel-Ablage"></select>
+                    <input
+                      type="number"
+                      id="move-target-year"
+                      min="1970"
+                      max="2100"
+                      placeholder="Jahr"
+                      aria-label="Ziel-Jahr"
+                    />
+                    <button type="button" class="btn btn-outline" id="btn-move-artwork">
+                      Verschieben
+                    </button>
+                  </div>
+                </div>
+
+                <div class="subfolders-box">
+                  <p class="group-legend">Dateien im Werk-Ordner</p>
+                  <div id="detail-files-list"></div>
+                </div>
+
+                <dl class="meta-kv" id="detail-readonly-meta"></dl>
+              </aside>
+
+              <form class="form-col" id="edit-form" novalidate>
+                <div class="code-banner">
+                  <div class="code-banner-row">
+                    <span class="code-label">WERK-ID</span>
+                    <span class="code-value" id="edit-code-value">—</span>
+                  </div>
+                  <div class="code-path" id="edit-folder-path"></div>
+                </div>
+
+                <fieldset class="field-group">
+                  <legend class="group-legend">1 · Grunddaten</legend>
+                  <div class="fields-grid">
+                    <label class="field">
+                      <span>Kategorie *</span>
+                      <select id="e-category" name="category" required></select>
+                    </label>
+                    <label class="field">
+                      <span>Erstellungsdatum *</span>
+                      <input type="date" id="e-created-date" name="created_date" required />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Name / Titel (DE)</span>
+                      <input type="text" id="e-title-de" name="title_de" />
+                    </label>
+                  </div>
+                </fieldset>
+
+                <fieldset class="field-group">
+                  <legend class="group-legend">2 · Werk-Angaben (endless)</legend>
+                  <div class="fields-grid">
+                    <label class="field field-span-2">
+                      <span>Medium / Technik</span>
+                      <input type="text" id="e-medium" name="medium" />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Material / Träger &amp; Gewicht</span>
+                      <input type="text" id="e-material-spec" name="material_spec" />
+                    </label>
+                    <label class="field">
+                      <span>Dimensionen (mm)</span>
+                      <input type="text" id="e-dimensions-mm" name="dimensions_mm" />
+                    </label>
+                    <label class="field">
+                      <span>Format-Label</span>
+                      <input type="text" id="e-format-label" name="format_label" />
+                    </label>
+                    <label class="field">
+                      <span>Rahmung / Präsentation</span>
+                      <input
+                        type="text"
+                        id="e-framing-status"
+                        name="framing_status"
+                        list="framing-presets"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Farbstimmung</span>
+                      <input type="text" id="e-color-mood" name="color_mood" />
+                    </label>
+                    <label class="field">
+                      <span>Serie</span>
+                      <input type="text" id="e-series-name" name="series_name" />
+                    </label>
+                    <label class="field">
+                      <span>Titel (EN)</span>
+                      <input type="text" id="e-title-en" name="title_en" />
+                    </label>
+                  </div>
+                </fieldset>
+
+                <details class="field-group details-group" id="e-photo-details" open>
+                  <summary class="group-legend">
+                    3 · Foto- &amp; Solargrafie-Angaben
+                  </summary>
+                  <div class="fields-grid">
+                    <label class="field">
+                      <span>Standort / Ort</span>
+                      <input type="text" id="e-location-name" name="location_name" />
+                    </label>
+                    <label class="field">
+                      <span>GPS-Koordinaten</span>
+                      <input type="text" id="e-coordinates" name="coordinates" />
+                    </label>
+                    <label class="field">
+                      <span>Belichtung Start</span>
+                      <input type="date" id="e-exposure-start" name="exposure_start" />
+                    </label>
+                    <label class="field">
+                      <span>Belichtung Ende</span>
+                      <input type="date" id="e-exposure-end" name="exposure_end" />
+                    </label>
+                    <label class="field">
+                      <span>Belichtungszeit (Text)</span>
+                      <input type="text" id="e-exposure-time" name="exposure_time" />
+                    </label>
+                    <label class="field">
+                      <span>Dose / Kamera</span>
+                      <input type="text" id="e-camera-can" name="camera_can" />
+                    </label>
+                    <label class="field">
+                      <span>Lochgröße / Blende</span>
+                      <input type="text" id="e-aperture" name="aperture" />
+                    </label>
+                    <label class="field">
+                      <span>UV-Quelle / Licht</span>
+                      <input type="text" id="e-uv-source" name="uv_source" />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Solargrafie-Map-ID</span>
+                      <input type="text" id="e-solargraphy-map-id" name="solargraphy_map_id" />
+                    </label>
+                  </div>
+                </details>
+
+                <details class="field-group details-group">
+                  <summary class="group-legend">
+                    4 · Edition, Preis &amp; Status (endless)
+                  </summary>
+                  <div class="fields-grid">
+                    <label class="field">
+                      <span>Status</span>
+                      <select id="e-status" name="status">
+                        <option value="draft">Entwurf (draft)</option>
+                        <option value="available">Verfügbar (available)</option>
+                        <option value="reserved">Reserviert (reserved)</option>
+                        <option value="sold">Verkauft (sold)</option>
+                        <option value="not_for_sale">Nur Archiv / Ausstellung</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Preis (CHF)</span>
+                      <input type="number" step="0.05" min="0" id="e-price-chf" name="price_chf" />
+                    </label>
+                    <label class="field">
+                      <span>Editionstyp</span>
+                      <select id="e-edition-type" name="edition_type">
+                        <option value="original">Unikat (original)</option>
+                        <option value="limited_edition">Kleinedition (limited_edition)</option>
+                        <option value="open_print">Offener Print (open_print)</option>
+                        <option value="drop_bundle">Set / Bundle (drop_bundle)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Versandkategorie</span>
+                      <select id="e-shipping-category" name="shipping_category">
+                        <option value="flat_a5">Flach A5</option>
+                        <option value="flat_a3">Flach A3</option>
+                        <option value="tube_oversize">Rolle / Übergröße</option>
+                        <option value="wood_crate">Holzkiste</option>
+                        <option value="pickup_only">Nur Abholung</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Edition Total</span>
+                      <input type="number" min="1" id="e-edition-size" name="edition_size" />
+                    </label>
+                    <label class="field">
+                      <span>Noch verfügbar</span>
+                      <input type="number" min="0" id="e-edition-remaining" name="edition_remaining" />
+                    </label>
+                    <label class="field field-span-2">
+                      <span>Tags (kommagetrennt)</span>
+                      <input type="text" id="e-tags" name="tags" />
+                    </label>
+                  </div>
+                </details>
+
+                <fieldset class="field-group">
+                  <legend class="group-legend">5 · Beschreibung &amp; Notizen (info.md)</legend>
+                  <label class="field">
+                    <span>Werkbeschreibung / Labor-Notizen</span>
+                    <textarea id="e-description-de" name="description_de" rows="4"></textarea>
+                  </label>
+                </fieldset>
+
+                <details class="field-group details-group">
+                  <summary class="group-legend">Rohansicht info.md</summary>
+                  <pre class="md-raw" id="detail-md-raw"></pre>
+                </details>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="btn-save-edit">
+                    Änderungen in info.md speichern
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- TAB 03: KATEGORIEN-VERWALTUNG                                -->
+        <!-- ============================================================ -->
+        <section class="tab-panel" id="panel-categories" hidden>
+          <div class="toolbar">
+            <span class="section-label">WERK-KATEGORIEN &amp; KÜRZEL</span>
+            <button type="button" class="btn btn-outline" id="btn-add-category">
+              + Neue Kategorie
+            </button>
+          </div>
+          <p class="helper-note">
+            Kürzel bestimmen die automatische Werk-ID (z. B. <code>PEN_20491</code>,
+            <code>SOL_20491</code> – Tage seit 03.11.1970).
+          </p>
+          <div class="cat-list" id="categories-list"></div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-primary" id="btn-save-categories">
+              Kategorien speichern
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <datalist id="framing-presets">
+      <option value="Ohne Rahmen"></option>
+      <option value="Gerahmt (Eiche massiv)"></option>
+      <option value="Gerahmt (Schwarz / Museumsglas)"></option>
+      <option value="Auf Holzpanel montiert"></option>
+      <option value="Rolle / Hängeleiste"></option>
+    </datalist>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

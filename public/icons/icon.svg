@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="kunstArchiv">
+  <rect width="512" height="512" fill="#111111"/>
+  <rect x="148" y="148" width="216" height="216" fill="none" stroke="#FAFAFA" stroke-width="24"/>
+  <line x1="148" y1="296" x2="364" y2="296" stroke="#FAFAFA" stroke-width="18"/>
+  <circle cx="256" cy="222" r="24" fill="#2FA66A"/>
+</svg>
