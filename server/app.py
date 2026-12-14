@@ -24,6 +24,7 @@ from server.metadata import generate_thumbnail  # noqa: E402
 
 DEFAULT_PUBLIC_DIR = BASE_DIR / "public"
 DEFAULT_CATEGORIES_PATH = BASE_DIR / "config" / "categories.json"
+DEFAULT_PRICING_PATH = BASE_DIR / "config" / "pricing.json"
 DEFAULT_KUNST_ROOT = Path("/mnt/music/Kunst")
 DEFAULT_STATE_DIR = BASE_DIR / "data"
 
@@ -96,6 +97,18 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     self._send_json(HTTPStatus.OK, archive.load_categories_config(), head_only=head_only)
                     return
 
+                if path == "/api/pricing":
+                    if not DEFAULT_PRICING_PATH.is_file():
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Preisraster nicht gefunden"}, head_only=head_only)
+                        return
+                    pricing_data = json.loads(DEFAULT_PRICING_PATH.read_text(encoding="utf-8"))
+                    self._send_json(HTTPStatus.OK, pricing_data, head_only=head_only)
+                    return
+
+                if path == "/api/endless/status":
+                    self._send_json(HTTPStatus.OK, archive.endless_status(), head_only=head_only)
+                    return
+
                 if path == "/api/scans":
                     self._send_json(HTTPStatus.OK, {"scans": archive.list_scans()}, head_only=head_only)
                     return
@@ -149,6 +162,19 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                         body=thumb.read_bytes(),
                         content_type="image/jpeg",
                         cache_control="public, max-age=86400",
+                        head_only=head_only,
+                    )
+                    return
+
+                if path == "/api/scans/stitch/image":
+                    job_id = (qs.get("job") or [""])[0]
+                    kind = (qs.get("kind") or ["preview"])[0]
+                    img_path = archive.get_stitch_preview_image(job_id, kind)
+                    self._send_bytes(
+                        status=HTTPStatus.OK,
+                        body=img_path.read_bytes(),
+                        content_type="image/jpeg",
+                        cache_control="no-store",
                         head_only=head_only,
                     )
                     return
@@ -247,6 +273,22 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     result = archive.process_scan(body)
                     self._send_json(HTTPStatus.CREATED, result)
                     return
+                if path == "/api/scans/stitch/preview":
+                    rel_paths = body.get("rel_paths") or []
+                    result = archive.create_stitch_preview(rel_paths)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/scans/stitch/commit":
+                    job_id = str(body.get("job_id", "")).strip()
+                    fname = str(body.get("filename", "")).strip() or None
+                    result = archive.commit_stitch_job(job_id, filename=fname)
+                    self._send_json(HTTPStatus.CREATED, result)
+                    return
+                if path == "/api/scans/stitch/discard":
+                    job_id = str(body.get("job_id", "")).strip()
+                    result = archive.discard_stitch_job(job_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
                 if path == "/api/artwork/move":
                     rel_dir = str(body.get("rel_dir", "")).strip()
                     target_group = str(body.get("target_group", "")).strip()
@@ -260,6 +302,23 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     action = str(body.get("action", "")).strip()
                     src_rel = str(body.get("source_rel_path", "")).strip() or None
                     result = archive.run_processor(rel_dir=rel_dir, action=action, source_rel_path=src_rel)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/artwork/publish-endless":
+                    rel_dir = str(body.get("rel_dir", "")).strip()
+                    is_pub = bool(body.get("is_published", False))
+                    title_override = body.get("title_de")
+                    status_override = str(body.get("status", "")).strip() or None
+                    src_rel = str(body.get("source_rel_path", "")).strip() or None
+                    export_only = bool(body.get("export_only", False))
+                    result = archive.publish_to_endless(
+                        rel_dir=rel_dir,
+                        is_published=is_pub,
+                        title_de=title_override,
+                        status=status_override,
+                        source_rel_path=src_rel,
+                        export_only=export_only,
+                    )
                     self._send_json(HTTPStatus.OK, result)
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

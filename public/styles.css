@@ -796,3 +796,100 @@ body {
   gap: 6px;
   cursor: pointer;
 }
+
+/* === Multi-Scan Stitching UI === */
+.inbox-li {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: stretch;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.inbox-li .item-row {
+  border-bottom: 0;
+  padding-left: 4px;
+}
+
+.inbox-check-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-left: 12px;
+  cursor: pointer;
+}
+
+.inbox-check-wrap input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.stitch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px var(--gutter);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--hairline-strong);
+}
+
+.stitch-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stitch-panel {
+  padding: 20px var(--gutter);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.stitch-loading {
+  padding: 28px 16px;
+  background: var(--bg-subtle);
+  border-left: 2px solid var(--ink-primary);
+}
+
+.stitch-stats {
+  margin-bottom: 16px;
+}
+
+.stitch-preview-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.stitch-img-frame {
+  border: 1px solid var(--hairline);
+  background: var(--bg-subtle);
+  overflow: auto;
+}
+
+.stitch-img-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.stitch-commit-box {
+  padding: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.stitch-commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}

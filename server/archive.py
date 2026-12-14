@@ -6,14 +6,18 @@ import json
 import os
 import re
 import shutil
+import time
 import unicodedata
+import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .endless_publisher import get_supabase_config, publish_artwork_to_endless
 from .markdown_store import parse_info_md, render_info_md
 from .metadata import IMAGE_EXTENSIONS, PREVIEWABLE_EXTENSIONS, extract_file_metadata
 from .processors import process_cyanotypie_foil, process_solargrafie_invert
+from .stitcher import stitch_scans
 
 SIMON_BIRTHDATE = date(1970, 11, 3)
 SCANS_DIR_NAME = "Scans_Eingang"
@@ -115,9 +119,11 @@ class KunstArchive:
         self.default_categories_path = default_categories_path.resolve()
         self.categories_path = self.state_dir / "categories.json"
         self.thumb_cache_dir = self.state_dir / "thumbnails"
+        self.stitch_jobs_dir = self.state_dir / "stitch_jobs"
 
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+        self.stitch_jobs_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_categories_file()
 
     def _ensure_categories_file(self) -> None:
@@ -433,7 +439,12 @@ class KunstArchive:
             sub_dir = work_dir / sub
             if sub_dir.is_dir():
                 for f in sorted(sub_dir.iterdir()):
-                    if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in PREVIEWABLE_EXTENSIONS:
+                    if (
+                        f.is_file()
+                        and not f.name.startswith(".")
+                        and not f.name.startswith("endless_dither_")
+                        and f.suffix.lower() in PREVIEWABLE_EXTENSIONS
+                    ):
                         return f
         for f in sorted(work_dir.iterdir()):
             if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in PREVIEWABLE_EXTENSIONS:
@@ -780,6 +791,193 @@ class KunstArchive:
         result = self.get_artwork(work_dir.relative_to(self.kunst_root).as_posix())
         result["generated_file"] = out_path.relative_to(work_dir).as_posix()
         return result
+
+    def publish_to_endless(
+        self,
+        rel_dir: str,
+        *,
+        is_published: bool = False,
+        title_de: str | None = None,
+        status: str | None = None,
+        source_rel_path: str | None = None,
+        export_only: bool = False,
+    ) -> dict[str, Any]:
+        """Generate Endless web assets in 03_export/ and upsert the artwork to amZeichnen.ch (Supabase)."""
+        work_dir = _resolve_under(self.kunst_root, rel_dir)
+        if not self._is_artwork_dir(work_dir):
+            raise FileNotFoundError("Werk-Ordner nicht gefunden.")
+
+        info_md = work_dir / "info.md"
+        if not info_md.is_file():
+            raise FileNotFoundError("info.md im Werk-Ordner fehlt.")
+
+        meta, description_de = parse_info_md(info_md.read_text(encoding="utf-8", errors="replace"))
+
+        src_file: Path | None = None
+        if source_rel_path:
+            candidate = _resolve_under(self.kunst_root, source_rel_path)
+            try:
+                candidate.relative_to(work_dir)
+            except ValueError as exc:
+                raise PermissionError("Quelldatei gehört nicht zu diesem Werk.") from exc
+            if not candidate.is_file():
+                raise FileNotFoundError("Quelldatei nicht gefunden.")
+            src_file = candidate
+        else:
+            for sub in ("03_export", "04_invertiert", "02_edit", "01_raw"):
+                sub_dir = work_dir / sub
+                if not sub_dir.is_dir():
+                    continue
+                for f in sorted(sub_dir.iterdir()):
+                    if (
+                        f.is_file()
+                        and not f.name.startswith(".")
+                        and not f.name.startswith("endless_")
+                        and f.suffix.lower() in IMAGE_EXTENSIONS
+                    ):
+                        src_file = f
+                        break
+                if src_file:
+                    break
+
+        if not src_file:
+            raise FileNotFoundError("Keine geeignete Bilddatei im Werk-Ordner gefunden.")
+
+        cat_slug = str(meta.get("category") or "drawing").strip()
+        try:
+            cat_name_de = self._find_category(cat_slug).get("name_de", cat_slug)
+        except ValueError:
+            cat_name_de = cat_slug
+
+        clean_title_override = str(title_de).strip() if title_de is not None and str(title_de).strip() else None
+
+        pub_result = publish_artwork_to_endless(
+            source_image=src_file,
+            export_dir=work_dir / "03_export",
+            meta=meta,
+            description_de=description_de,
+            category_name_de=cat_name_de,
+            is_published=is_published,
+            title_override=clean_title_override,
+            status_override=status,
+            export_only=export_only,
+        )
+
+        # Persist optional title override & is_published flag locally in info.md
+        if not export_only:
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if clean_title_override and not meta.get("title_de"):
+                meta["title_de"] = clean_title_override
+            meta["is_published"] = bool(is_published)
+            meta["updated_at"] = now_iso
+            _write_text_atomic(info_md, render_info_md(meta, description_de))
+
+        result = self.get_artwork(work_dir.relative_to(self.kunst_root).as_posix())
+        result["endless"] = pub_result
+        return result
+
+    def endless_status(self) -> dict[str, Any]:
+        return get_supabase_config()
+
+    def _cleanup_old_stitch_jobs(self, max_age_sec: int = 86400) -> None:
+        now = time.time()
+        for entry in self.stitch_jobs_dir.iterdir():
+            if entry.is_dir():
+                try:
+                    if now - entry.stat().st_mtime > max_age_sec:
+                        shutil.rmtree(entry, ignore_errors=True)
+                except OSError:
+                    pass
+
+    def _resolve_stitch_job(self, job_id: str) -> Path:
+        clean = (job_id or "").strip()
+        if not re.fullmatch(r"[a-f0-9]{8,32}", clean):
+            raise ValueError("Ungültige Job-ID.")
+        job_dir = (self.stitch_jobs_dir / clean).resolve()
+        if not job_dir.is_dir():
+            raise FileNotFoundError("Stitching-Vorschau nicht gefunden oder bereits abgelaufen.")
+        return job_dir
+
+    def create_stitch_preview(self, rel_paths: list[str]) -> dict[str, Any]:
+        """Stitch 2+ scans from Scans_Eingang into a temporary preview job for user review."""
+        if not isinstance(rel_paths, list) or len(rel_paths) < 2:
+            raise ValueError("Bitte mindestens 2 Scans aus Scans_Eingang auswählen.")
+
+        scans_root = (self.kunst_root / SCANS_DIR_NAME).resolve()
+        resolved_files: list[Path] = []
+        for rp in rel_paths:
+            target = _resolve_under(self.kunst_root, str(rp))
+            try:
+                target.relative_to(scans_root)
+            except ValueError as exc:
+                raise PermissionError("Alle ausgewählten Dateien müssen im Scans_Eingang liegen.") from exc
+            if not target.is_file():
+                raise FileNotFoundError(f"Scan nicht gefunden: {rp}")
+            resolved_files.append(target)
+
+        self._cleanup_old_stitch_jobs()
+        job_id = uuid.uuid4().hex[:12]
+        job_dir = self.stitch_jobs_dir / job_id
+        job_dir.mkdir(parents=True, exist_ok=False)
+
+        try:
+            stats = stitch_scans(
+                source_paths=resolved_files,
+                out_48bit=job_dir / "stitched.png",
+                out_preview=job_dir / "preview.jpg",
+                out_seam=job_dir / "seam.jpg",
+            )
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+
+        first_stem = resolved_files[0].stem
+        date_prefix = first_stem[:17] if re.match(r"\d{4}-\d{2}-\d{2}_\d{6}", first_stem) else datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        suggested = f"{date_prefix}_Stitch_{len(resolved_files)}Teile_48bit.png"
+        meta = {"job_id": job_id, "suggested_filename": suggested, **stats}
+        _write_text_atomic(job_dir / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+        return meta
+
+    def get_stitch_preview_image(self, job_id: str, kind: str) -> Path:
+        job_dir = self._resolve_stitch_job(job_id)
+        fname = "seam.jpg" if kind == "seam" else "preview.jpg"
+        target = job_dir / fname
+        if not target.is_file():
+            raise FileNotFoundError("Vorschaubild nicht vorhanden.")
+        return target
+
+    def commit_stitch_job(self, job_id: str, filename: str | None = None) -> dict[str, Any]:
+        """Move an approved stitched 48-bit PNG into Scans_Eingang without touching original part scans."""
+        job_dir = self._resolve_stitch_job(job_id)
+        stitched_file = job_dir / "stitched.png"
+        if not stitched_file.is_file():
+            raise FileNotFoundError("Zusammengesetzte 48-Bit-Datei fehlt.")
+
+        meta_path = job_dir / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        raw_name = (filename or meta.get("suggested_filename") or f"stitch_{job_id}.png").strip()
+        safe_name = Path(raw_name).name
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", safe_name).strip(" .")
+        if not safe_name.lower().endswith(".png"):
+            safe_name = f"{Path(safe_name).stem or f'stitch_{job_id}'}.png"
+
+        scans_dir = self.kunst_root / SCANS_DIR_NAME
+        scans_dir.mkdir(parents=True, exist_ok=True)
+        stem = Path(safe_name).stem
+        dest = scans_dir / safe_name
+        idx = 2
+        while dest.exists():
+            dest = scans_dir / f"{stem}_{idx}.png"
+            idx += 1
+
+        shutil.move(str(stitched_file), str(dest))
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return self.inspect_scan(dest.relative_to(self.kunst_root).as_posix())
+
+    def discard_stitch_job(self, job_id: str) -> dict[str, Any]:
+        job_dir = self._resolve_stitch_job(job_id)
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return {"discarded": job_id}
 
     def resolve_safe_file(self, rel_path: str) -> Path:
         target = _resolve_under(self.kunst_root, rel_path)

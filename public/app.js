@@ -75,6 +75,8 @@ function initApp() {
     categoriesConfig: { folderGroups: [], categories: [] },
     scans: [],
     selectedScan: null,
+    stitchSelection: new Set(),
+    activeStitchJob: null,
     artworks: [],
     selectedArtwork: null,
     archiveGroupFilter: "ALL",
@@ -97,8 +99,24 @@ function initApp() {
     // Inbox
     inboxListView: document.getElementById("inbox-list-view"),
     inboxProcessView: document.getElementById("inbox-process-view"),
+    inboxStitchView: document.getElementById("inbox-stitch-view"),
     inboxEmpty: document.getElementById("inbox-empty"),
     inboxList: document.getElementById("inbox-list"),
+    stitchBar: document.getElementById("stitch-bar"),
+    stitchSelectedCount: document.getElementById("stitch-selected-count"),
+    btnStitchClear: document.getElementById("btn-stitch-clear"),
+    btnStitchStart: document.getElementById("btn-stitch-start"),
+    btnBackStitch: document.getElementById("btn-back-stitch"),
+    stitchStatusLabel: document.getElementById("stitch-status-label"),
+    stitchLoading: document.getElementById("stitch-loading"),
+    stitchResult: document.getElementById("stitch-result"),
+    stitchStats: document.getElementById("stitch-stats"),
+    stitchPreviewImg: document.getElementById("stitch-preview-img"),
+    stitchSeamBlock: document.getElementById("stitch-seam-block"),
+    stitchSeamImg: document.getElementById("stitch-seam-img"),
+    stitchFilenameInput: document.getElementById("stitch-filename-input"),
+    btnStitchDiscard: document.getElementById("btn-stitch-discard"),
+    btnStitchCommit: document.getElementById("btn-stitch-commit"),
     btnRefreshInbox: document.getElementById("btn-refresh-inbox"),
     btnBackInbox: document.getElementById("btn-back-inbox"),
     processFilename: document.getElementById("process-filename"),
@@ -138,6 +156,7 @@ function initApp() {
     scriptSourceFile: document.getElementById("script-source-file"),
     btnRunInvert: document.getElementById("btn-run-invert"),
     btnRunFoil: document.getElementById("btn-run-foil"),
+    btnPublishEndless: document.getElementById("btn-publish-endless"),
     moveTargetGroup: document.getElementById("move-target-group"),
     moveTargetYear: document.getElementById("move-target-year"),
     btnMoveArtwork: document.getElementById("btn-move-artwork"),
@@ -175,6 +194,7 @@ function initApp() {
     if (tab === "inbox") {
       els.inboxListView.hidden = false;
       els.inboxProcessView.hidden = true;
+      els.inboxStitchView.hidden = true;
       loadScans();
     } else if (tab === "archive") {
       els.archiveListView.hidden = false;
@@ -266,12 +286,41 @@ function initApp() {
     }
   }
 
+  function updateStitchBar() {
+    const validPaths = new Set(state.scans.map((s) => s.rel_path));
+    for (const p of [...state.stitchSelection]) {
+      if (!validPaths.has(p)) state.stitchSelection.delete(p);
+    }
+    const n = state.stitchSelection.size;
+    els.stitchBar.hidden = n === 0;
+    els.stitchSelectedCount.textContent = `${n} ${n === 1 ? "Scan" : "Scans"} ausgewählt`;
+    els.btnStitchStart.disabled = n < 2;
+  }
+
   function renderScansList() {
     els.inboxList.textContent = "";
     els.inboxEmpty.hidden = state.scans.length > 0;
+    updateStitchBar();
 
     for (const scan of state.scans) {
       const li = document.createElement("li");
+      li.className = "inbox-li";
+
+      const checkWrap = document.createElement("label");
+      checkWrap.className = "inbox-check-wrap";
+      checkWrap.title = "Zum Zusammenfügen auswählen";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = state.stitchSelection.has(scan.rel_path);
+      cb.disabled = !scan.is_image;
+      cb.setAttribute("aria-label", `${scan.filename} zum Zusammenfügen auswählen`);
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.stitchSelection.add(scan.rel_path);
+        else state.stitchSelection.delete(scan.rel_path);
+        updateStitchBar();
+      });
+      checkWrap.append(cb);
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "item-row";
@@ -318,7 +367,7 @@ function initApp() {
 
       btn.append(thumb, body, chev);
       btn.addEventListener("click", () => openScanProcessor(scan));
-      li.append(btn);
+      li.append(checkWrap, btn);
       els.inboxList.append(li);
     }
   }
@@ -435,6 +484,103 @@ function initApp() {
     state.selectedScan = null;
     els.inboxProcessView.hidden = true;
     els.inboxListView.hidden = false;
+  });
+
+  els.btnStitchClear.addEventListener("click", () => {
+    state.stitchSelection.clear();
+    renderScansList();
+  });
+
+  els.btnStitchStart.addEventListener("click", async () => {
+    const selected = [...state.stitchSelection];
+    if (selected.length < 2) return;
+
+    els.inboxListView.hidden = true;
+    els.inboxProcessView.hidden = true;
+    els.inboxStitchView.hidden = false;
+    els.stitchLoading.hidden = false;
+    els.stitchResult.hidden = true;
+    els.stitchStatusLabel.textContent = `${selected.length} Scans werden gerechnet…`;
+    window.scrollTo({ top: 0, behavior: "instant" });
+
+    try {
+      const job = await apiJson("./api/scans/stitch/preview", {
+        method: "POST",
+        body: JSON.stringify({ rel_paths: selected }),
+      });
+      state.activeStitchJob = job;
+      els.stitchLoading.hidden = true;
+      els.stitchResult.hidden = false;
+      els.stitchStatusLabel.textContent = `${job.output_width}×${job.output_height} px · ${job.bit_depth}`;
+
+      renderKvList(els.stitchStats, [
+        ["Teile", `${job.source_count} Scans (${(job.sources || []).join(", ")})`],
+        ["Auflösung", `${job.output_width} × ${job.output_height} px`],
+        ["Farbtiefe / Größe", `${job.bit_depth} · ${job.out_48bit_mb} MB PNG`],
+        ["Erkannte Drehung", job.angle_deg !== null && job.angle_deg !== undefined ? `${job.angle_deg}°` : "—"],
+        ["Ausrichtungs-Fehler", job.median_error_px !== null && job.median_error_px !== undefined ? `${job.median_error_px} px (${job.inliers} Inlier)` : "—"],
+      ]);
+
+      const ts = Date.now();
+      els.stitchPreviewImg.src = `./api/scans/stitch/image?job=${encodeURIComponent(job.job_id)}&kind=preview&t=${ts}`;
+      if (job.has_seam_preview) {
+        els.stitchSeamBlock.hidden = false;
+        els.stitchSeamImg.src = `./api/scans/stitch/image?job=${encodeURIComponent(job.job_id)}&kind=seam&t=${ts}`;
+      } else {
+        els.stitchSeamBlock.hidden = true;
+      }
+      els.stitchFilenameInput.value = job.suggested_filename || "";
+    } catch (err) {
+      els.inboxStitchView.hidden = true;
+      els.inboxListView.hidden = false;
+      showToast(`Zusammenfügen fehlgeschlagen: ${err.message}`, true);
+    }
+  });
+
+  async function closeStitchView(discard = false) {
+    if (discard && state.activeStitchJob?.job_id) {
+      try {
+        await apiJson("./api/scans/stitch/discard", {
+          method: "POST",
+          body: JSON.stringify({ job_id: state.activeStitchJob.job_id }),
+        });
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    state.activeStitchJob = null;
+    els.inboxStitchView.hidden = true;
+    els.inboxListView.hidden = false;
+  }
+
+  els.btnBackStitch.addEventListener("click", () => closeStitchView(true));
+  els.btnStitchDiscard.addEventListener("click", async () => {
+    await closeStitchView(true);
+    showToast("Vorschau verworfen — Originale unverändert.");
+  });
+
+  els.btnStitchCommit.addEventListener("click", async () => {
+    if (!state.activeStitchJob?.job_id) return;
+    els.btnStitchCommit.disabled = true;
+    try {
+      const savedScan = await apiJson("./api/scans/stitch/commit", {
+        method: "POST",
+        body: JSON.stringify({
+          job_id: state.activeStitchJob.job_id,
+          filename: els.stitchFilenameInput.value.trim(),
+        }),
+      });
+      state.activeStitchJob = null;
+      state.stitchSelection.clear();
+      els.inboxStitchView.hidden = true;
+      await loadScans();
+      showToast(`48-Bit-Scan gespeichert: ${savedScan.filename}`);
+      openScanProcessor(savedScan);
+    } catch (err) {
+      showToast(`Speichern fehlgeschlagen: ${err.message}`, true);
+    } finally {
+      els.btnStitchCommit.disabled = false;
+    }
   });
 
   els.btnUseExifDate.addEventListener("click", () => {
@@ -879,6 +1025,46 @@ function initApp() {
 
   els.btnRunInvert.addEventListener("click", () => runArtworkScript("invert", els.btnRunInvert));
   els.btnRunFoil.addEventListener("click", () => runArtworkScript("foil", els.btnRunFoil));
+
+  if (els.btnPublishEndless) {
+    els.btnPublishEndless.addEventListener("click", async () => {
+      if (!state.selectedArtwork) return;
+      const meta = state.selectedArtwork.meta || {};
+      let titleOverride = null;
+      if (!meta.title_de) {
+        const entered = window.prompt(
+          `Kein Titel gesetzt – Titel für amZeichnen.ch eingeben (leer = ${meta.artwork_code}):`,
+          ""
+        );
+        if (entered === null) return;
+        titleOverride = entered.trim() || null;
+      }
+      const btnEl = els.btnPublishEndless;
+      const oldText = btnEl.textContent;
+      btnEl.disabled = true;
+      btnEl.textContent = "Übertrage nach amZeichnen.ch …";
+      try {
+        const updated = await apiJson("./api/artwork/publish-endless", {
+          method: "POST",
+          body: JSON.stringify({
+            rel_dir: state.selectedArtwork.rel_dir,
+            is_published: false,
+            title_de: titleOverride,
+            source_rel_path: els.scriptSourceFile.value || "",
+          }),
+        });
+        state.selectedArtwork = updated;
+        renderArtworkDetail(updated);
+        const code = updated.endless?.artwork_code || meta.artwork_code;
+        showToast(`Übertragen: ${code} (Entwurf in amZeichnen.ch /admin)`);
+      } catch (err) {
+        showToast(`Übertragung fehlgeschlagen: ${err.message}`, true);
+      } finally {
+        btnEl.disabled = false;
+        btnEl.textContent = oldText;
+      }
+    });
+  }
 
   // -------------------------------------------------------------------
   // TAB 03: KATEGORIEN-VERWALTUNG

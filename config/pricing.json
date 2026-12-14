@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "currency": "CHF",
+  "rounding_step_chf": 5,
+  "scaling_model": "sqrt_area",
+  "anchor": {
+    "category": "drawing",
+    "prefix": "PEN",
+    "format_label": "A3",
+    "width_mm": 297,
+    "height_mm": 420,
+    "artist_factor": 1.5,
+    "price_chf": 535.0
+  },
+  "artist_factor": 1.5,
+  "category_multipliers": {
+    "relief_3d": 1.2,
+    "drawing": 1.0,
+    "mixed_media": 0.8,
+    "cyanotype": 0.6,
+    "pinhole": 0.6,
+    "solargraphy": 0.6,
+    "print": 0.3
+  },
+  "presentation_multipliers": {
+    "unframed": {
+      "label": "Ohne Rahmen",
+      "multiplier": 1.0
+    },
+    "wood_mounted": {
+      "label": "Auf Holzpanel montiert",
+      "multiplier": 1.1
+    },
+    "framed_no_glass": {
+      "label": "Gerahmt (ohne Glas)",
+      "multiplier": 1.15
+    },
+    "wood_and_framed": {
+      "label": "Auf Holzpanel montiert & gerahmt (ohne Glas)",
+      "multiplier": 1.2
+    }
+  },
+  "notes": {
+    "no_glass": "Kein Glas bei Rahmung, um die originale Farbwirkung zu erhalten."
+  },
+  "shipping_rules": {
+    "free_shipping_threshold_chf": 90.0,
+    "flat_rate_below_threshold_chf": 4.9,
+    "categories": {
+      "flat_a5": {
+        "label": "Flach A5",
+        "max_long_mm": 220,
+        "max_short_mm": 155,
+        "max_thickness_mm": 20,
+        "allowed_presentations": ["unframed"],
+        "excluded_categories": ["relief_3d"]
+      },
+      "flat_a3": {
+        "label": "Flach A3",
+        "max_long_mm": 430,
+        "max_short_mm": 310,
+        "wood_mounted_max_long_mm": 310,
+        "wood_mounted_max_short_mm": 220,
+        "max_thickness_mm": 20,
+        "allowed_presentations": ["unframed", "wood_mounted"],
+        "excluded_categories": ["relief_3d"],
+        "note": "Kleine/flache Werke auf Holz bis ca. A4 (< 2 cm Dicke) laufen über flat_a3; dickere/größere über wood_crate."
+      },
+      "tube_oversize": {
+        "label": "Rolle / Übergröße",
+        "allowed_presentations": ["unframed"],
+        "excluded_categories": ["relief_3d"],
+        "note": "Ungerahmte, rollbare Papierarbeiten über A3."
+      },
+      "wood_crate": {
+        "label": "Holzkiste / PostPac Fragile",
+        "max_long_mm": 800,
+        "note": "Gerahmte Werke (ohne Glas), 3D-Reliefs (REL) sowie dickere oder größere Holzpanels (> A4)."
+      },
+      "pickup_only": {
+        "label": "Nur Abholung",
+        "min_long_mm": 801,
+        "note": "Sehr große oder besonders empfindliche Rahmen-, Holz- oder 3D-Werke (Atelier-Übergabe Luzern/Bern)."
+      }
+    }
+  }
+}

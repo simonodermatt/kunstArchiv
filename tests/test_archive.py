@@ -379,10 +379,140 @@ class ArchiveWorkflowAndApiTests(unittest.TestCase):
             "/api/scan?path=../etc/passwd",
             "/api/artwork?dir=../../etc",
             "/api/thumbnail?path=../../etc/passwd",
+            "/api/scans/stitch/image?job=../etc&kind=preview",
             "/../server/app.py",
         ):
             st, _, _ = self._req("GET", bad)
-            self.assertIn(st, (403, 404), f"Expected 403/404 for {bad}, got {st}")
+            self.assertIn(st, (400, 403, 404), f"Expected 400/403/404 for {bad}, got {st}")
+
+    def test_stitch_preview_and_commit_api(self) -> None:
+        try:
+            import cv2  # noqa: F401
+            import numpy as np
+        except ImportError:
+            self.skipTest("OpenCV not installed on host Python (tested inside container)")
+
+        # Build a textured synthetic 48-bit RGB artwork split into 2 overlapping halves (second rotated 180°)
+        rng = np.random.default_rng(42)
+        base = rng.integers(8000, 58000, size=(600, 900, 3), dtype=np.uint16)
+        cv2.circle(base, (450, 300), 180, (55000, 12000, 10000), 14)
+        cv2.rectangle(base, (220, 140), (680, 460), (10000, 52000, 20000), 10)
+        part_a = base[:, :600].copy()
+        part_b = cv2.rotate(base[:, 300:].copy(), cv2.ROTATE_180)
+        cv2.imwrite(str(self.kunst_root / "Scans_Eingang" / "part_a.png"), part_a)
+        cv2.imwrite(str(self.kunst_root / "Scans_Eingang" / "part_b.png"), part_b)
+
+        st, _, raw = self._req(
+            "POST",
+            "/api/scans/stitch/preview",
+            {"rel_paths": ["Scans_Eingang/part_a.png", "Scans_Eingang/part_b.png"]},
+        )
+        self.assertEqual(st, 200)
+        job = json.loads(raw)
+        self.assertEqual(job["bit_depth"], "48-bit RGB")
+        self.assertTrue(job["has_seam_preview"])
+        self.assertGreaterEqual(job["output_width"], 860)
+
+        # Fetch both preview and 1:1 seam images
+        st_p, _, b_p = self._req("GET", f"/api/scans/stitch/image?job={job['job_id']}&kind=preview")
+        st_s, _, b_s = self._req("GET", f"/api/scans/stitch/image?job={job['job_id']}&kind=seam")
+        self.assertEqual(st_p, 200)
+        self.assertEqual(st_s, 200)
+        self.assertGreater(len(b_p), 1000)
+        self.assertGreater(len(b_s), 1000)
+
+        # Commit to Scans_Eingang without touching originals
+        st_c, _, raw_c = self._req(
+            "POST",
+            "/api/scans/stitch/commit",
+            {"job_id": job["job_id"], "filename": "stitched_test.png"},
+        )
+        self.assertEqual(st_c, 201)
+        committed = json.loads(raw_c)
+        self.assertEqual(committed["filename"], "stitched_test.png")
+        self.assertTrue((self.kunst_root / "Scans_Eingang" / "stitched_test.png").is_file())
+        self.assertTrue((self.kunst_root / "Scans_Eingang" / "part_a.png").is_file())
+        self.assertTrue((self.kunst_root / "Scans_Eingang" / "part_b.png").is_file())
+
+    def test_pricing_and_endless_publish(self) -> None:
+        from unittest import mock
+
+        # 1. Pricing & Endless status endpoints
+        st, _, raw = self._req("GET", "/api/pricing")
+        self.assertEqual(st, 200)
+        pricing = json.loads(raw)
+        self.assertEqual(pricing["anchor"]["price_chf"], 535.0)
+        self.assertEqual(pricing["category_multipliers"]["relief_3d"], 1.2)
+
+        st, _, raw = self._req("GET", "/api/endless/status")
+        self.assertEqual(st, 200)
+        self.assertIn("configured", json.loads(raw))
+
+        from server.endless_publisher import _supabase_auth_headers
+        self.assertEqual(_supabase_auth_headers("sb_secret_xyz"), {"apikey": "sb_secret_xyz"})
+        self.assertEqual(
+            _supabase_auth_headers("eyJ.jwt.token"),
+            {"apikey": "eyJ.jwt.token", "Authorization": "Bearer eyJ.jwt.token"},
+        )
+
+        # 2. Ingest an artwork without a title and publish to Endless (mocked Supabase)
+        Image.new("RGB", (640, 320), color=(180, 90, 40)).save(
+            self.kunst_root / "Scans_Eingang" / "test_mix.png", format="PNG"
+        )
+        st, _, raw = self._req(
+            "POST",
+            "/api/scans/process",
+            {
+                "rel_path": "Scans_Eingang/test_mix.png",
+                "category": "mixed_media",
+                "created_date": "2026-10-24",
+                "dimensions_mm": "179 x 79 mm",
+                "price_chf": 145.0,
+                "shipping_category": "flat_a5",
+            },
+        )
+        self.assertEqual(st, 201)
+        created = json.loads(raw)
+        rel_dir = created["rel_dir"]
+
+        captured: dict[str, object] = {}
+
+        def fake_upload(url, key, bucket, obj_path, file_path, ctype):
+            captured.setdefault("uploads", []).append((obj_path, ctype, file_path.stat().st_size))
+            return f"{url}/storage/v1/object/public/{bucket}/{obj_path}"
+
+        def fake_upsert(url, key, payload):
+            captured["payload"] = payload
+            return {"id": "uuid-test-123", **payload}
+
+        with (
+            mock.patch.dict("os.environ", {"SUPABASE_SERVICE_ROLE_KEY": "test-key"}),
+            mock.patch("server.endless_publisher.upload_asset_to_supabase", side_effect=fake_upload),
+            mock.patch("server.endless_publisher.upsert_artwork_in_supabase", side_effect=fake_upsert),
+        ):
+            st, _, raw = self._req(
+                "POST",
+                "/api/artwork/publish-endless",
+                {"rel_dir": rel_dir},
+            )
+            self.assertEqual(st, 200, raw.decode("utf-8", errors="replace"))
+            res = json.loads(raw)
+
+        self.assertEqual(res["endless"]["mode"], "published")
+        self.assertFalse(res["endless"]["is_published"])
+        self.assertEqual(res["endless"]["title_de"], "MIX_20444")
+        self.assertEqual(len(captured["uploads"]), 3)
+        payload = captured["payload"]
+        self.assertEqual(payload["artwork_code"], "MIX_20444")
+        self.assertEqual(payload["title_de"], "MIX_20444")
+        self.assertEqual(payload["price_chf"], 145.0)
+        self.assertEqual(payload["shipping_category"], "flat_a5")
+        self.assertEqual(payload["status"], "available")
+        self.assertFalse(payload["is_published"])
+        work_dir = self.kunst_root / rel_dir
+        self.assertTrue((work_dir / "03_export" / "endless_dither_384.png").is_file())
+        self.assertTrue((work_dir / "03_export" / "endless_color_800.webp").is_file())
+        self.assertTrue((work_dir / "03_export" / "endless_hd_2000.webp").is_file())
 
 
 class LiveHttpsDeploymentTests(unittest.TestCase):

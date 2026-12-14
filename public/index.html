@@ -31,7 +31,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
 
-    <link rel="stylesheet" href="./styles.css?v=2" />
+    <link rel="stylesheet" href="./styles.css?v=3" />
   </head>
   <body>
     <div class="app-shell">
@@ -104,6 +104,17 @@
                 ↻ Aktualisieren
               </button>
             </div>
+            <div class="stitch-bar" id="stitch-bar" hidden>
+              <span class="mono-meta" id="stitch-selected-count">0 Scans ausgewählt</span>
+              <div class="stitch-bar-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-stitch-clear">
+                  Leeren
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-stitch-start" disabled>
+                  Zusammenfügen (Vorschau)
+                </button>
+              </div>
+            </div>
             <div class="empty-state" id="inbox-empty" hidden>
               <p class="empty-title">Keine Dateien im Scan-Eingang</p>
               <p class="empty-sub">
@@ -111,6 +122,55 @@
               </p>
             </div>
             <ol class="item-list" id="inbox-list"></ol>
+          </div>
+
+          <div id="inbox-stitch-view" hidden>
+            <div class="toolbar">
+              <button type="button" class="btn btn-ghost" id="btn-back-stitch">
+                ← Zurück zum Eingang
+              </button>
+              <span class="mono-meta" id="stitch-status-label">Berechnet…</span>
+            </div>
+            <div class="stitch-panel">
+              <div class="stitch-loading" id="stitch-loading">
+                <p class="empty-title">48-Bit-Scans werden zusammengefügt …</p>
+                <p class="empty-sub">
+                  Rigide Ausrichtung + schärfegesteuerte Nahtwahl + 6-stufiges Laplacian-Multiband-Blending
+                  (dauert je nach Größe ca. 20–45 Sekunden).
+                </p>
+              </div>
+              <div id="stitch-result" hidden>
+                <dl class="meta-kv stitch-stats" id="stitch-stats"></dl>
+                <div class="stitch-preview-block">
+                  <p class="group-legend">1 · Gesamtbild-Vorschau</p>
+                  <div class="stitch-img-frame">
+                    <img id="stitch-preview-img" alt="Zusammengesetztes Gesamtbild" />
+                  </div>
+                </div>
+                <div class="stitch-preview-block" id="stitch-seam-block">
+                  <p class="group-legend">
+                    2 · 1:1-Nahtprüfung in Originalauflösung (rote Striche = Naht)
+                  </p>
+                  <div class="stitch-img-frame">
+                    <img id="stitch-seam-img" alt="1:1 Nahtprüfung" />
+                  </div>
+                </div>
+                <div class="stitch-commit-box">
+                  <label class="field">
+                    <span>Dateiname für Scans_Eingang (48-Bit PNG)</span>
+                    <input type="text" id="stitch-filename-input" />
+                  </label>
+                  <div class="stitch-commit-actions">
+                    <button type="button" class="btn btn-outline" id="btn-stitch-discard">
+                      Verwerfen
+                    </button>
+                    <button type="button" class="btn btn-primary" id="btn-stitch-commit">
+                      OK · 48-Bit im Eingang speichern
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="inbox-process-view" hidden>
@@ -538,6 +598,13 @@
                     >
                       Cyanotypie-Folie → 05_Folien/
                     </button>
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-sm"
+                      id="btn-publish-endless"
+                    >
+                      An amZeichnen.ch senden (Entwurf)
+                    </button>
                   </div>
                 </div>
 
@@ -789,6 +856,6 @@
       <option value="Rolle / Hängeleiste"></option>
     </datalist>
 
-    <script type="module" src="./app.js?v=2"></script>
+    <script type="module" src="./app.js?v=3"></script>
   </body>
 </html>
