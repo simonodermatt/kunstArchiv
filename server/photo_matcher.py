@@ -275,11 +275,11 @@ class PhotoArchiveMatcher:
         return photos, zips
 
     def _load_index(self) -> tuple[list[dict[str, Any]], Any]:
-        import numpy as np
-
         if not self.index_meta_path.is_file() or not self.embeddings_path.is_file():
             return [], None
         try:
+            import numpy as np
+
             items = json.loads(self.index_meta_path.read_text(encoding="utf-8"))
             emb = np.load(self.embeddings_path)
             if not isinstance(items, list) or len(items) != emb.shape[0]:
