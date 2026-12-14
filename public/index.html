@@ -31,7 +31,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
 
-    <link rel="stylesheet" href="./styles.css?v=3" />
+    <link rel="stylesheet" href="./styles.css?v=4" />
   </head>
   <body>
     <div class="app-shell">
@@ -198,6 +198,31 @@
                   >
                     EXIF-Datum übernehmen
                   </button>
+                </div>
+
+                <div class="photo-ref-box" id="photo-ref-box">
+                  <div class="photo-ref-head">
+                    <p class="group-legend">Foto-Archiv (Erstellungsdatum)</p>
+                    <span class="mono-meta" id="photo-ref-status-text">Prüft…</span>
+                  </div>
+                  <div class="photo-ref-actions">
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      id="btn-photo-ref-search"
+                    >
+                      Original-Foto suchen
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      id="btn-photo-ref-reindex"
+                    >
+                      ↻ Index
+                    </button>
+                  </div>
+                  <div class="photo-ref-hint" id="photo-ref-hint" hidden></div>
+                  <div class="photo-ref-results" id="photo-ref-results" hidden></div>
                 </div>
               </aside>
 
@@ -856,6 +881,6 @@
       <option value="Rolle / Hängeleiste"></option>
     </datalist>
 
-    <script type="module" src="./app.js?v=3"></script>
+    <script type="module" src="./app.js?v=4"></script>
   </body>
 </html>

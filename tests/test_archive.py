@@ -434,6 +434,90 @@ class ArchiveWorkflowAndApiTests(unittest.TestCase):
         self.assertTrue((self.kunst_root / "Scans_Eingang" / "part_a.png").is_file())
         self.assertTrue((self.kunst_root / "Scans_Eingang" / "part_b.png").is_file())
 
+    def test_photo_ref_takeout_json_and_zip_and_clip_search(self) -> None:
+        import zipfile
+        from server.photo_matcher import extract_reference_photo_info, parse_date_from_filename
+
+        ref_dir = self.kunst_root / "Foto_Referenz"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Verify filename date parser
+        self.assertEqual(parse_date_from_filename("PXL_20230614_152011.jpg"), "2023-06-14")
+        self.assertEqual(parse_date_from_filename("IMG-2021-08-03.png"), "2021-08-03")
+
+        # 2. Verify Google Takeout supplemental-metadata JSON + GPS extraction
+        p_art = ref_dir / "PXL_20230614_100000.jpg"
+        Image.new("RGB", (320, 320), (220, 170, 20)).save(p_art, format="JPEG")
+        (ref_dir / "PXL_20230614_100000.jpg.supplemental-metadata.json").write_text(
+            json.dumps(
+                {
+                    "photoTakenTime": {"timestamp": "1686744000"},  # 2023-06-14
+                    "geoDataExif": {"latitude": 47.0502, "longitude": 8.3093},
+                }
+            ),
+            encoding="utf-8",
+        )
+        info = extract_reference_photo_info(p_art, ref_dir)
+        self.assertEqual(info["taken_date"], "2023-06-14")
+        self.assertEqual(info["date_source"], "takeout_json")
+        self.assertIn("47.0502", info["coordinates"])
+
+        # 3. Verify ZIP extraction + status endpoint
+        zp_path = ref_dir / "takeout_album.zip"
+        with zipfile.ZipFile(zp_path, "w") as zf:
+            tmp_img = self.tmp / "zip_pic.jpg"
+            Image.new("RGB", (200, 200), (20, 140, 200)).save(tmp_img, format="JPEG")
+            zf.write(tmp_img, arcname="Takeout/Google Fotos/Kunst/IMG_20220519_090000.jpg")
+
+        st, _, raw = self._req("GET", "/api/photo-ref/status")
+        self.assertEqual(st, 200)
+        status = json.loads(raw)
+        self.assertEqual(status["photo_count"], 1)
+        self.assertEqual(status["unextracted_zip_count"], 1)
+
+        # 4. Run full CLIP ONNX reindex + 4-rotation visual search (when fastembed installed, e.g. container)
+        try:
+            import fastembed  # noqa: F401
+        except ImportError:
+            return
+
+        # Create a distinct artwork scan and a rotated smartphone-like version of it in Foto_Referenz
+        from PIL import ImageDraw
+
+        scan_img = Image.new("RGB", (400, 300), (245, 240, 225))
+        d = ImageDraw.Draw(scan_img)
+        d.ellipse((60, 40, 260, 240), fill=(190, 30, 40), outline=(15, 25, 60), width=8)
+        d.rectangle((220, 90, 360, 250), fill=(20, 120, 90))
+        scan_path = self.kunst_root / "Scans_Eingang" / "kunst_scan.png"
+        scan_img.save(scan_path, format="PNG")
+
+        # Put rotated 90° copy with warm tint into Foto_Referenz with known Takeout date
+        phone_photo = scan_img.rotate(90, expand=True)
+        phone_path = ref_dir / "handy_treffer.jpg"
+        phone_photo.save(phone_path, format="JPEG", quality=85)
+        (ref_dir / "handy_treffer.jpg.json").write_text(
+            json.dumps({"photoTakenTime": {"timestamp": "1652958000"}}),  # 2022-05-19
+            encoding="utf-8",
+        )
+
+        # Reindex synchronously via API (also extracts takeout_album.zip!)
+        st, _, raw = self._req("POST", "/api/photo-ref/reindex", {"extract_zips": True, "sync": True})
+        self.assertEqual(st, 200)
+        idx_st = json.loads(raw)
+        self.assertGreaterEqual(idx_st["indexed_count"], 3)
+
+        # Search for kunst_scan.png -> must find rotated handy_treffer.jpg as Rank #1!
+        st, _, raw = self._req(
+            "POST", "/api/photo-ref/search", {"rel_path": "Scans_Eingang/kunst_scan.png", "top_k": 3}
+        )
+        self.assertEqual(st, 200)
+        res = json.loads(raw)
+        self.assertGreaterEqual(len(res["matches"]), 1)
+        top = res["matches"][0]
+        self.assertEqual(top["filename"], "handy_treffer.jpg")
+        self.assertEqual(top["taken_date"], "2022-05-19")
+        self.assertEqual(top["date_source"], "takeout_json")
+
     def test_pricing_and_endless_publish(self) -> None:
         from unittest import mock
 

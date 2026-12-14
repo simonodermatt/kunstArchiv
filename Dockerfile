@@ -11,7 +11,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libvips-tools \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir pillow numpy opencv-python-headless
+    && pip install --no-cache-dir pillow pillow-heif numpy opencv-python-headless fastembed
+
+ENV HOME=/data/state \
+    HF_HOME=/data/state/models/hf \
+    XDG_CACHE_HOME=/data/state/models/cache
 
 WORKDIR /app
 

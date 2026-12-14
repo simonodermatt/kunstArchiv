@@ -125,6 +125,11 @@ function initApp() {
     processFileMeta: document.getElementById("process-file-meta"),
     processExifActions: document.getElementById("process-exif-actions"),
     btnUseExifDate: document.getElementById("btn-use-exif-date"),
+    photoRefStatusText: document.getElementById("photo-ref-status-text"),
+    btnPhotoRefSearch: document.getElementById("btn-photo-ref-search"),
+    btnPhotoRefReindex: document.getElementById("btn-photo-ref-reindex"),
+    photoRefHint: document.getElementById("photo-ref-hint"),
+    photoRefResults: document.getElementById("photo-ref-results"),
     processForm: document.getElementById("process-form"),
     processCodeBanner: document.getElementById("process-code-banner"),
     previewCodeValue: document.getElementById("preview-code-value"),
@@ -453,6 +458,9 @@ function initApp() {
     ]);
 
     els.processExifActions.hidden = !scan.exif_date;
+    els.photoRefResults.hidden = true;
+    els.photoRefResults.textContent = "";
+    refreshPhotoRefStatus();
 
     // Pre-fill photo/EXIF fields when present (but keep created_date explicit so user consciously confirms date!)
     if (scan.coordinates) {
@@ -587,6 +595,183 @@ function initApp() {
     if (state.selectedScan?.exif_date) {
       document.getElementById("p-created-date").value = state.selectedScan.exif_date;
       updateProcessPreview();
+    }
+  });
+
+  // -------------------------------------------------------------------
+  // FOTO-ARCHIV VISUELLE SUCHE (Datum & GPS aus Foto_Referenz)
+  // -------------------------------------------------------------------
+
+  let photoRefPollTimer = null;
+
+  function dateSourceLabel(src) {
+    switch (src) {
+      case "takeout_json":
+        return "Google Takeout";
+      case "exif":
+        return "EXIF";
+      case "filename":
+        return "Dateiname";
+      default:
+        return "Datei-Datum";
+    }
+  }
+
+  async function refreshPhotoRefStatus() {
+    try {
+      const st = await apiJson("./api/photo-ref/status");
+      if (st.indexing) {
+        els.photoRefStatusText.textContent = st.total
+          ? `Indiziert ${st.processed}/${st.total}…`
+          : "Indiziert…";
+        els.photoRefHint.hidden = false;
+        els.photoRefHint.textContent = st.current_file
+          ? `Läuft: ${st.current_file}`
+          : "Entpackt ZIP / berechnet Bild-Index…";
+        els.btnPhotoRefSearch.disabled = true;
+        els.btnPhotoRefReindex.disabled = true;
+        clearTimeout(photoRefPollTimer);
+        photoRefPollTimer = setTimeout(refreshPhotoRefStatus, 1500);
+        return st;
+      }
+
+      clearTimeout(photoRefPollTimer);
+      els.btnPhotoRefReindex.disabled = false;
+
+      if (st.last_error) {
+        els.photoRefStatusText.textContent = "Fehler";
+        els.photoRefHint.hidden = false;
+        els.photoRefHint.textContent = st.last_error;
+      } else if (st.photo_count === 0 && st.zip_count === 0) {
+        els.photoRefStatusText.textContent = "Leer";
+        els.photoRefHint.hidden = false;
+        els.photoRefHint.textContent =
+          "Lege dein Google-Takeout-Album (Fotos oder ZIP) in Foto_Referenz ab und tippe auf ↻ Index.";
+        els.btnPhotoRefSearch.disabled = true;
+      } else {
+        const parts = [`${st.indexed_count} indiziert`];
+        if (st.pending_count > 0) parts.push(`${st.pending_count} neu`);
+        if (st.unextracted_zip_count > 0) parts.push(`${st.unextracted_zip_count} ZIP`);
+        els.photoRefStatusText.textContent = parts.join(" · ");
+        els.photoRefHint.hidden = !(st.pending_count > 0 || st.unextracted_zip_count > 0);
+        if (!els.photoRefHint.hidden) {
+          els.photoRefHint.textContent =
+            "Neue Fotos/ZIP in Foto_Referenz erkannt — tippe auf ↻ Index zum Nachindizieren.";
+        }
+        els.btnPhotoRefSearch.disabled = false;
+      }
+      return st;
+    } catch {
+      els.photoRefStatusText.textContent = "Nicht verfügbar";
+      return null;
+    }
+  }
+
+  function renderPhotoMatches(matches) {
+    els.photoRefResults.textContent = "";
+    if (!matches || matches.length === 0) {
+      els.photoRefResults.hidden = true;
+      els.photoRefHint.hidden = false;
+      els.photoRefHint.textContent = "Keine Treffer im Foto-Index gefunden.";
+      return;
+    }
+
+    els.photoRefHint.hidden = false;
+    els.photoRefHint.textContent =
+      "Prüfe die Vorschau und bestätige das passende Foto, um das Datum zu übernehmen:";
+    els.photoRefResults.hidden = false;
+
+    for (const m of matches) {
+      const card = document.createElement("div");
+      card.className = "photo-match-card";
+
+      const thumbWrap = document.createElement("div");
+      thumbWrap.className = "photo-match-thumb";
+      const img = document.createElement("img");
+      img.src = `./api/photo-ref/thumb?path=${encodeURIComponent(m.rel_path)}&size=360`;
+      img.alt = m.filename;
+      img.loading = "lazy";
+      const badge = document.createElement("span");
+      badge.className = "photo-match-score";
+      badge.textContent = `${m.similarity_pct}%`;
+      thumbWrap.append(img, badge);
+
+      const meta = document.createElement("div");
+      meta.className = "photo-match-meta";
+      const dt = document.createElement("span");
+      dt.className = "photo-match-date";
+      dt.textContent = m.taken_date || "—";
+      const sub = document.createElement("span");
+      sub.className = "photo-match-sub";
+      sub.title = m.filename;
+      sub.textContent = [dateSourceLabel(m.date_source), m.coordinates ? "GPS" : ""].filter(Boolean).join(" · ");
+      meta.append(dt, sub);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost photo-match-btn";
+      btn.textContent = "✓ Bestätigen";
+      btn.addEventListener("click", () => {
+        if (m.taken_date) {
+          document.getElementById("p-created-date").value = m.taken_date;
+          updateProcessPreview();
+        }
+        const coordEl = document.getElementById("p-coordinates");
+        if (m.coordinates && coordEl && !coordEl.value.trim()) {
+          coordEl.value = m.coordinates;
+          els.pPhotoDetails.open = true;
+        }
+        for (const c of els.photoRefResults.querySelectorAll(".photo-match-card")) {
+          c.classList.remove("is-confirmed");
+        }
+        card.classList.add("is-confirmed");
+        showToast(
+          `Bestätigt: Erstellungsdatum ${m.taken_date} (${dateSourceLabel(m.date_source)}) übernommen`
+        );
+      });
+
+      card.append(thumbWrap, meta, btn);
+      els.photoRefResults.append(card);
+    }
+  }
+
+  els.btnPhotoRefReindex.addEventListener("click", async () => {
+    els.btnPhotoRefReindex.disabled = true;
+    els.btnPhotoRefSearch.disabled = true;
+    try {
+      await apiJson("./api/photo-ref/reindex", {
+        method: "POST",
+        body: JSON.stringify({ extract_zips: true, sync: false }),
+      });
+      showToast("Foto-Index wird aktualisiert…");
+      refreshPhotoRefStatus();
+    } catch (err) {
+      showToast(`Indizierung fehlgeschlagen: ${err.message}`, true);
+      refreshPhotoRefStatus();
+    }
+  });
+
+  els.btnPhotoRefSearch.addEventListener("click", async () => {
+    if (!state.selectedScan) return;
+    const oldText = els.btnPhotoRefSearch.textContent;
+    els.btnPhotoRefSearch.disabled = true;
+    els.btnPhotoRefSearch.textContent = "Sucht…";
+    try {
+      const res = await apiJson("./api/photo-ref/search", {
+        method: "POST",
+        body: JSON.stringify({ rel_path: state.selectedScan.rel_path, top_k: 6 }),
+      });
+      if (res.indexing_started) {
+        showToast("Erst-Indizierung gestartet — bitte kurz warten und dann erneut suchen.");
+        refreshPhotoRefStatus();
+      } else {
+        renderPhotoMatches(res.matches || []);
+      }
+    } catch (err) {
+      showToast(`Foto-Suche fehlgeschlagen: ${err.message}`, true);
+    } finally {
+      els.btnPhotoRefSearch.textContent = oldText;
+      refreshPhotoRefStatus();
     }
   });
 

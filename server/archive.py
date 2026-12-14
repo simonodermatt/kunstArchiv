@@ -16,6 +16,7 @@ from typing import Any
 from .endless_publisher import get_supabase_config, publish_artwork_to_endless
 from .markdown_store import parse_info_md, render_info_md
 from .metadata import IMAGE_EXTENSIONS, PREVIEWABLE_EXTENSIONS, extract_file_metadata
+from .photo_matcher import PhotoArchiveMatcher
 from .processors import process_cyanotypie_foil, process_solargrafie_invert
 
 SIMON_BIRTHDATE = date(1970, 11, 3)
@@ -119,6 +120,7 @@ class KunstArchive:
         self.categories_path = self.state_dir / "categories.json"
         self.thumb_cache_dir = self.state_dir / "thumbnails"
         self.stitch_jobs_dir = self.state_dir / "stitch_jobs"
+        self.photo_matcher = PhotoArchiveMatcher(kunst_root=self.kunst_root, state_dir=self.state_dir)
 
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)

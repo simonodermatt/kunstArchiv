@@ -179,6 +179,28 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     )
                     return
 
+                if path == "/api/photo-ref/status":
+                    self._send_json(HTTPStatus.OK, archive.photo_matcher.get_status(), head_only=head_only)
+                    return
+
+                if path == "/api/photo-ref/thumb":
+                    rel = (qs.get("path") or [""])[0]
+                    size = int((qs.get("size") or ["360"])[0])
+                    size = max(120, min(1200, size))
+                    src = archive.photo_matcher.resolve_ref_photo(rel)
+                    thumb = generate_thumbnail(src, archive.thumb_cache_dir, max_size=size)
+                    if not thumb:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Keine Vorschau"}, head_only=head_only)
+                        return
+                    self._send_bytes(
+                        status=HTTPStatus.OK,
+                        body=thumb.read_bytes(),
+                        content_type="image/jpeg",
+                        cache_control="public, max-age=86400",
+                        head_only=head_only,
+                    )
+                    return
+
                 if path == "/api/file":
                     rel = (qs.get("path") or [""])[0]
                     src = archive.resolve_safe_file(rel)
@@ -287,6 +309,22 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                 if path == "/api/scans/stitch/discard":
                     job_id = str(body.get("job_id", "")).strip()
                     result = archive.discard_stitch_job(job_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/photo-ref/reindex":
+                    extract_zips = bool(body.get("extract_zips", True))
+                    sync = bool(body.get("sync", False))
+                    if sync:
+                        result = archive.photo_matcher.reindex_sync(extract_zips=extract_zips)
+                    else:
+                        result = archive.photo_matcher.start_reindex_background(extract_zips=extract_zips)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/photo-ref/search":
+                    rel_path = str(body.get("rel_path", "")).strip()
+                    top_k = int(body.get("top_k", 6))
+                    src = archive.resolve_safe_file(rel_path)
+                    result = archive.photo_matcher.search_similar(src, top_k=top_k)
                     self._send_json(HTTPStatus.OK, result)
                     return
                 if path == "/api/artwork/move":
