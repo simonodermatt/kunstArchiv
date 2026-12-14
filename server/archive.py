@@ -17,7 +17,6 @@ from .endless_publisher import get_supabase_config, publish_artwork_to_endless
 from .markdown_store import parse_info_md, render_info_md
 from .metadata import IMAGE_EXTENSIONS, PREVIEWABLE_EXTENSIONS, extract_file_metadata
 from .processors import process_cyanotypie_foil, process_solargrafie_invert
-from .stitcher import stitch_scans
 
 SIMON_BIRTHDATE = date(1970, 11, 3)
 SCANS_DIR_NAME = "Scans_Eingang"
@@ -921,6 +920,8 @@ class KunstArchive:
         job_dir.mkdir(parents=True, exist_ok=False)
 
         try:
+            from .stitcher import stitch_scans
+
             stats = stitch_scans(
                 source_paths=resolved_files,
                 out_48bit=job_dir / "stitched.png",
