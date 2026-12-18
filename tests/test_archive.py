@@ -598,6 +598,63 @@ class ArchiveWorkflowAndApiTests(unittest.TestCase):
         self.assertTrue((work_dir / "03_export" / "endless_color_800.webp").is_file())
         self.assertTrue((work_dir / "03_export" / "endless_hd_2000.webp").is_file())
 
+    def test_nightly_review_and_approve(self) -> None:
+        from PIL import ImageDraw
+
+        # Create a 600-DPI scan with colorful artwork + a flat gray scanner border on the right
+        img = Image.new("RGB", (1200, 900), (205, 205, 205))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([0, 0, 1020, 899], fill=(220, 40, 60))
+        draw.ellipse([120, 120, 800, 760], fill=(20, 80, 190))
+        scan_path = self.kunst_root / "Scans_Eingang" / "2026-12-18_090000_Scan_600dpi_48bit.png"
+        img.save(scan_path, format="PNG", dpi=(600, 600))
+
+        # 1. Trigger synchronous review preparation
+        st, _, raw = self._req("POST", "/api/review/run", {"sync": True, "force": True})
+        self.assertEqual(st, 200, raw.decode("utf-8", errors="replace"))
+        q = json.loads(raw)
+        item = next((it for it in q["items"] if it["filename"] == scan_path.name), None)
+        self.assertIsNotNone(item)
+        self.assertTrue(item["crop_proposal"]["needs_crop"])
+        self.assertGreater(item["crop_proposal"]["trimmed_mm"]["right"], 3.0)
+        self.assertTrue(item["color_mood"])
+        self.assertGreater(item["price_suggestions"]["drawing"]["price_chf"], 0)
+        self.assertTrue((self.kunst_root / "Morgen_Review.md").is_file())
+
+        # 2. Fetch crop overlay JPEG preview
+        st, hdrs, jpg = self._req(
+            "GET", "/api/review/crop-preview?path=Scans_Eingang/2026-12-18_090000_Scan_600dpi_48bit.png&size=600"
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(jpg.startswith(b"\xff\xd8"))
+
+        # 3. Approve with lossless crop + rotate when libvips is installed (container), else without
+        has_vips = bool(shutil.which("vips") and shutil.which("vipsheader"))
+        before_count = len(q["items"])
+        st, _, raw = self._req(
+            "POST",
+            "/api/review/approve",
+            {
+                "rel_path": item["rel_path"],
+                "created_date": "2026-12-15",
+                "category": "drawing",
+                "apply_crop": has_vips,
+                "rot90": 90 if has_vips else 0,
+                "material_spec": "300 g/m² Cotton",
+                "publish_endless": False,
+            },
+        )
+        self.assertEqual(st, 200, raw.decode("utf-8", errors="replace"))
+        res = json.loads(raw)
+        self.assertEqual(res["artwork"]["meta"]["artwork_code"], "PEN_20496")
+        if has_vips:
+            self.assertTrue(res["edit"]["edited"])
+            # Cropped right margin (<1200) and rotated 90° -> height < 1200, width == 900
+            self.assertEqual(res["edit"]["width_px"], 900)
+            self.assertLess(res["edit"]["height_px"], 1150)
+        self.assertEqual(len(res["queue"]["items"]), before_count - 1)
+        self.assertFalse(scan_path.exists())
+
 
 class LiveHttpsDeploymentTests(unittest.TestCase):
     def test_live_https_8444_with_root_ca(self) -> None:

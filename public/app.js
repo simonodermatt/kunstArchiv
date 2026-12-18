@@ -73,6 +73,8 @@ function initApp() {
   const state = {
     activeTab: "inbox",
     categoriesConfig: { folderGroups: [], categories: [] },
+    pricingConfig: null,
+    reviewQueue: { items: [], running: false, schedule_time: "22:00", last_run_at: null },
     scans: [],
     selectedScan: null,
     stitchSelection: new Set(),
@@ -90,11 +92,13 @@ function initApp() {
     countInbox: document.getElementById("count-inbox"),
     countArchive: document.getElementById("count-archive"),
     countCategories: document.getElementById("count-categories"),
+    countReview: document.getElementById("count-review"),
     tabBtns: [...document.querySelectorAll(".tab-btn")],
     panels: {
       inbox: document.getElementById("panel-inbox"),
       archive: document.getElementById("panel-archive"),
       categories: document.getElementById("panel-categories"),
+      review: document.getElementById("panel-review"),
     },
     // Inbox
     inboxListView: document.getElementById("inbox-list-view"),
@@ -173,6 +177,12 @@ function initApp() {
     categoriesList: document.getElementById("categories-list"),
     btnAddCategory: document.getElementById("btn-add-category"),
     btnSaveCategories: document.getElementById("btn-save-categories"),
+    // Morning Review
+    reviewStatusMeta: document.getElementById("review-status-meta"),
+    btnRefreshReview: document.getElementById("btn-refresh-review"),
+    btnRunReview: document.getElementById("btn-run-review"),
+    reviewEmpty: document.getElementById("review-empty"),
+    reviewList: document.getElementById("review-list"),
   };
 
   let toastTimer = null;
@@ -207,6 +217,8 @@ function initApp() {
       loadArtworks();
     } else if (tab === "categories") {
       renderCategoriesEditor();
+    } else if (tab === "review") {
+      loadReviewQueue();
     }
   }
 
@@ -1377,6 +1389,409 @@ function initApp() {
   });
 
   // -------------------------------------------------------------------
+  // TAB 04: MORGEN-FREIGABE (ABEND-JOB)
+  // -------------------------------------------------------------------
+
+  function computeClientPrice(wMm, hMm, category, framingStatus) {
+    const cfg = state.pricingConfig || {};
+    const anchor = cfg.anchor || { width_mm: 297, height_mm: 420, artist_factor: 1.5, price_chf: 535 };
+    const step = Number(cfg.rounding_step_chf || 5);
+    const catMult = Number((cfg.category_multipliers || {})[category] ?? 1.0);
+    const txt = String(framingStatus || "").toLowerCase();
+    const hasWood = txt.includes("holz") || txt.includes("panel") || txt.includes("wood");
+    const hasFrame = (txt.includes("gerahmt") || txt.includes("rahmen")) && !txt.includes("ohne rahmen");
+    let presKey = "unframed";
+    if (hasWood && hasFrame) presKey = "wood_and_framed";
+    else if (hasFrame) presKey = "framed_no_glass";
+    else if (hasWood) presKey = "wood_mounted";
+    const presMult = Number(((cfg.presentation_multipliers || {})[presKey] || {}).multiplier ?? 1.0);
+
+    const aGeo = Math.sqrt((Number(anchor.width_mm) / 10) * (Number(anchor.height_mm) / 10));
+    const geo = Math.sqrt(Math.max(1, wMm / 10) * Math.max(1, hMm / 10));
+    const curFactor = Number(cfg.artist_factor || anchor.artist_factor || 1.5);
+    const raw = Number(anchor.price_chf || 535) * (geo / aGeo) * catMult * presMult * (curFactor / Number(anchor.artist_factor || 1.5));
+    const price = Math.round(raw / step) * step;
+
+    const longMm = Math.max(wMm, hMm);
+    const shortMm = Math.min(wMm, hMm);
+    let ship = "flat_a5";
+    if (category === "relief_3d" || presKey === "framed_no_glass" || presKey === "wood_and_framed") {
+      ship = longMm > 800 ? "pickup_only" : "wood_crate";
+    } else if (presKey === "wood_mounted") {
+      ship = longMm > 800 ? "pickup_only" : longMm <= 310 && shortMm <= 220 ? "flat_a3" : "wood_crate";
+    } else if (longMm <= 220 && shortMm <= 155) {
+      ship = "flat_a5";
+    } else if (longMm <= 430 && shortMm <= 310) {
+      ship = "flat_a3";
+    } else {
+      ship = "tube_oversize";
+    }
+    return { price_chf: price, shipping_category: ship };
+  }
+
+  let reviewPollTimer = null;
+
+  async function loadReviewQueue() {
+    if (!els.reviewList) return;
+    try {
+      const data = await apiJson("./api/review/queue");
+      state.reviewQueue = data;
+      renderReviewQueue();
+      if (data.running) {
+        clearTimeout(reviewPollTimer);
+        reviewPollTimer = setTimeout(loadReviewQueue, 2000);
+      }
+    } catch (err) {
+      showToast(`Freigabe-Liste konnte nicht geladen werden: ${err.message}`, true);
+    }
+  }
+
+  function renderReviewQueue() {
+    const q = state.reviewQueue || { items: [] };
+    const items = q.items || [];
+    if (els.countReview) {
+      els.countReview.textContent = String(items.length).padStart(2, "0");
+    }
+    if (els.reviewStatusMeta) {
+      const parts = [`Zeitplan: Täglich ${q.schedule_time || "22:00"} (${q.timezone || "Europe/Zurich"})`];
+      if (q.last_run_at) parts.push(`Letzter Lauf: ${q.last_run_at}`);
+      if (q.running) parts.push("Läuft gerade …");
+      if (q.unprepared_count > 0) parts.push(`${q.unprepared_count} noch unvorbereitet`);
+      els.reviewStatusMeta.textContent = parts.join(" · ");
+    }
+    if (els.btnRunReview) {
+      els.btnRunReview.disabled = Boolean(q.running);
+      els.btnRunReview.textContent = q.running ? "Analysiere Scans …" : "Jetzt vorbereiten";
+    }
+
+    els.reviewList.textContent = "";
+    els.reviewEmpty.hidden = items.length > 0;
+    if (!items.length) return;
+
+    const activeCats = (state.categoriesConfig.categories || []).filter((c) => c.is_active !== false);
+
+    for (const item of items) {
+      const crop = item.crop_proposal || {};
+      const card = document.createElement("article");
+      card.className = "review-card";
+
+      // Left column: preview + crop badge + photo-ref matches
+      const previewCol = document.createElement("div");
+      previewCol.className = "review-preview-col";
+
+      const imgFrame = document.createElement("div");
+      imgFrame.className = "review-preview-frame";
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.alt = item.filename;
+      img.src = `./api/review/crop-preview?path=${encodeURIComponent(item.rel_path)}&size=900&t=${item.mtime_ns || 0}`;
+      imgFrame.appendChild(img);
+      previewCol.appendChild(imgFrame);
+
+      const cropBadge = document.createElement("div");
+      cropBadge.className = "review-crop-badge";
+      if (crop.needs_crop) {
+        const tm = crop.trimmed_mm || {};
+        const trimParts = Object.entries(tm)
+          .filter(([, v]) => Number(v) > 0)
+          .map(([k, v]) => `${k}: ${v} mm`);
+        cropBadge.textContent = `✂️ Zuschnitt-Vorschlag (${trimParts.join(", ")}) → ${Math.round(crop.net_w_mm)} × ${Math.round(crop.net_h_mm)} mm`;
+      } else {
+        cropBadge.textContent = `Ränder sauber · ${Math.round(item.width_mm)} × ${Math.round(item.height_mm)} mm`;
+      }
+      previewCol.appendChild(cropBadge);
+
+      const matches = item.photo_matches || [];
+      if (matches.length) {
+        const matchLabel = document.createElement("div");
+        matchLabel.className = "mono-meta";
+        matchLabel.textContent = "Foto-Index-Treffer (Klick übernimmt Datum):";
+        previewCol.appendChild(matchLabel);
+
+        const matchRow = document.createElement("div");
+        matchRow.className = "review-matches-row";
+        for (const m of matches.slice(0, 3)) {
+          const mc = document.createElement("div");
+          mc.className = "photo-match-card";
+          const mt = document.createElement("div");
+          mt.className = "photo-match-thumb";
+          const mi = document.createElement("img");
+          mi.loading = "lazy";
+          mi.alt = m.filename || "";
+          mi.src = `./api/photo-ref/thumb?path=${encodeURIComponent(m.rel_path)}&size=240`;
+          const ms = document.createElement("span");
+          ms.className = "photo-match-score";
+          ms.textContent = `${m.similarity_pct}%`;
+          mt.append(mi, ms);
+
+          const mm = document.createElement("div");
+          mm.className = "photo-match-meta";
+          const md = document.createElement("span");
+          md.className = "photo-match-date";
+          md.textContent = m.taken_date || "–";
+          mm.appendChild(md);
+
+          const mbtn = document.createElement("button");
+          mbtn.type = "button";
+          mbtn.className = "btn btn-ghost btn-sm photo-match-btn";
+          mbtn.textContent = "Datum";
+          mbtn.addEventListener("click", () => {
+            if (m.taken_date) {
+              dateInput.value = m.taken_date;
+              showToast(`Datum ${m.taken_date} übernommen`);
+            }
+          });
+          mc.append(mt, mm, mbtn);
+          matchRow.appendChild(mc);
+        }
+        previewCol.appendChild(matchRow);
+      }
+
+      // Right column: editable approval form
+      const formCol = document.createElement("div");
+      formCol.className = "review-form-col";
+
+      const head = document.createElement("div");
+      head.className = "review-head";
+      const titleEl = document.createElement("span");
+      titleEl.className = "review-title";
+      titleEl.textContent = item.filename;
+      const metaEl = document.createElement("span");
+      metaEl.className = "mono-meta";
+      metaEl.textContent = `${item.width_px}×${item.height_px} px @ ${item.dpi} DPI · ${item.format_label || ""}`;
+      head.append(titleEl, metaEl);
+      formCol.appendChild(head);
+
+      const grid = document.createElement("div");
+      grid.className = "review-grid";
+
+      const makeField = (labelText, inputEl, span2 = false) => {
+        const lbl = document.createElement("label");
+        lbl.className = span2 ? "field review-span-2" : "field";
+        const sp = document.createElement("span");
+        sp.textContent = labelText;
+        lbl.append(sp, inputEl);
+        return lbl;
+      };
+
+      const dateInput = document.createElement("input");
+      dateInput.type = "date";
+      dateInput.value = item.suggested_date || "";
+
+      const catSelect = document.createElement("select");
+      for (const c of activeCats) {
+        const opt = document.createElement("option");
+        opt.value = c.slug;
+        opt.textContent = `${c.prefix} · ${c.name_de}`;
+        if (c.slug === (item.suggested_category || "drawing")) opt.selected = true;
+        catSelect.appendChild(opt);
+      }
+
+      const rotSelect = document.createElement("select");
+      for (const [val, label] of [
+        ["0", "0° (keine Drehung)"],
+        ["90", "90° nach rechts ↻"],
+        ["180", "180°"],
+        ["270", "90° nach links ↺"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = label;
+        rotSelect.appendChild(opt);
+      }
+
+      const framingInput = document.createElement("input");
+      framingInput.type = "text";
+      framingInput.setAttribute("list", "framing-presets");
+      framingInput.value = "Ohne Rahmen";
+
+      const materialInput = document.createElement("input");
+      materialInput.type = "text";
+      materialInput.placeholder = "z. B. 200 g/m² Fabriano Watercolor 25% Cotton";
+
+      const titleInput = document.createElement("input");
+      titleInput.type = "text";
+      titleInput.placeholder = "Optional (leer = Werk-Code)";
+
+      const priceInput = document.createElement("input");
+      priceInput.type = "number";
+      priceInput.step = "5";
+      priceInput.min = "0";
+
+      const shipSelect = document.createElement("select");
+      for (const [val, label] of [
+        ["flat_a5", "Flach A5 (flat_a5)"],
+        ["flat_a3", "Flach A3 (flat_a3)"],
+        ["tube_oversize", "Rolle / Übergröße (tube_oversize)"],
+        ["wood_crate", "Holzkiste (wood_crate)"],
+        ["pickup_only", "Nur Abholung (pickup_only)"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = label;
+        shipSelect.appendChild(opt);
+      }
+
+      const moodInput = document.createElement("input");
+      moodInput.type = "text";
+      moodInput.value = item.color_mood || "";
+
+      const descInput = document.createElement("input");
+      descInput.type = "text";
+      descInput.placeholder = "Optionale Infos / Notizen";
+
+      const chkCrop = document.createElement("input");
+      chkCrop.type = "checkbox";
+      chkCrop.checked = Boolean(crop.needs_crop);
+      chkCrop.disabled = !crop.needs_crop;
+
+      const chkEndless = document.createElement("input");
+      chkEndless.type = "checkbox";
+      chkEndless.checked = true;
+
+      const recalcPrice = () => {
+        const useCrop = chkCrop.checked && crop.needs_crop;
+        const wMm = useCrop ? Number(crop.net_w_mm || item.width_mm) : Number(item.width_mm);
+        const hMm = useCrop ? Number(crop.net_h_mm || item.height_mm) : Number(item.height_mm);
+        const calc = computeClientPrice(wMm, hMm, catSelect.value, framingInput.value);
+        priceInput.value = String(calc.price_chf);
+        shipSelect.value = calc.shipping_category;
+      };
+      catSelect.addEventListener("change", recalcPrice);
+      framingInput.addEventListener("input", recalcPrice);
+      chkCrop.addEventListener("change", recalcPrice);
+      recalcPrice();
+
+      grid.append(
+        makeField("Erstellungsdatum *", dateInput),
+        makeField("Kategorie", catSelect),
+        makeField("Drehung (48-Bit)", rotSelect),
+        makeField("Rahmung / Präsentation", framingInput),
+        makeField("Material / Papier", materialInput),
+        makeField("Titel (DE, optional)", titleInput),
+        makeField("Preis (CHF)", priceInput),
+        makeField("Versandkategorie", shipSelect),
+        makeField("Farbstimmung", moodInput, true),
+        makeField("Notizen / Beschreibung", descInput, true)
+      );
+      formCol.appendChild(grid);
+
+      const checksBox = document.createElement("div");
+      checksBox.className = "review-checks";
+      const lblCrop = document.createElement("label");
+      lblCrop.append(chkCrop, document.createTextNode("Vorgeschlagenen Zuschnitt anwenden (48-Bit)"));
+      const lblEndless = document.createElement("label");
+      lblEndless.append(chkEndless, document.createTextNode("Direkt als Entwurf an amZeichnen.ch senden"));
+      checksBox.append(lblCrop, lblEndless);
+      formCol.appendChild(checksBox);
+
+      const actions = document.createElement("div");
+      actions.className = "review-actions";
+
+      const btnSkip = document.createElement("button");
+      btnSkip.type = "button";
+      btnSkip.className = "btn btn-ghost btn-sm";
+      btnSkip.textContent = "Überspringen";
+      btnSkip.addEventListener("click", async () => {
+        btnSkip.disabled = true;
+        try {
+          state.reviewQueue = await apiJson("./api/review/skip", {
+            method: "POST",
+            body: JSON.stringify({ rel_path: item.rel_path }),
+          });
+          renderReviewQueue();
+          showToast(`${item.filename} übersprungen`);
+        } catch (err) {
+          showToast(`Fehler: ${err.message}`, true);
+          btnSkip.disabled = false;
+        }
+      });
+
+      const btnApprove = document.createElement("button");
+      btnApprove.type = "button";
+      btnApprove.className = "btn btn-primary btn-sm";
+      btnApprove.textContent = "✓ Freigeben & Einbuchen";
+      btnApprove.addEventListener("click", async () => {
+        if (!dateInput.value) {
+          showToast("Bitte zuerst ein Erstellungsdatum wählen.", true);
+          dateInput.focus();
+          return;
+        }
+        btnApprove.disabled = true;
+        btnSkip.disabled = true;
+        const oldText = btnApprove.textContent;
+        btnApprove.textContent = "Verarbeite (48-Bit) & buche ein …";
+        try {
+          const res = await apiJson("./api/review/approve", {
+            method: "POST",
+            body: JSON.stringify({
+              rel_path: item.rel_path,
+              created_date: dateInput.value,
+              category: catSelect.value,
+              rot90: Number(rotSelect.value || 0),
+              apply_crop: Boolean(chkCrop.checked && crop.needs_crop),
+              framing_status: framingInput.value.trim() || "Ohne Rahmen",
+              material_spec: materialInput.value.trim(),
+              title_de: titleInput.value.trim(),
+              color_mood: moodInput.value.trim(),
+              description_de: descInput.value.trim(),
+              price_chf: priceInput.value ? Number(priceInput.value) : null,
+              shipping_category: shipSelect.value,
+              publish_endless: Boolean(chkEndless.checked),
+            }),
+          });
+          state.reviewQueue = res.queue || state.reviewQueue;
+          renderReviewQueue();
+          await Promise.all([loadScans(), loadArtworks()]);
+          const code = res.artwork?.meta?.artwork_code || "Werk";
+          if (res.endless_error) {
+            showToast(`${code} eingebucht (amZeichnen.ch Fehler: ${res.endless_error})`, true);
+          } else if (res.endless) {
+            showToast(`✓ ${code} eingebucht & als Entwurf an amZeichnen.ch gesendet`);
+          } else {
+            showToast(`✓ ${code} eingebucht`);
+          }
+        } catch (err) {
+          showToast(`Freigabe fehlgeschlagen: ${err.message}`, true);
+          btnApprove.disabled = false;
+          btnSkip.disabled = false;
+          btnApprove.textContent = oldText;
+        }
+      });
+
+      actions.append(btnSkip, btnApprove);
+      formCol.appendChild(actions);
+
+      card.append(previewCol, formCol);
+      els.reviewList.appendChild(card);
+    }
+  }
+
+  if (els.btnRefreshReview) {
+    els.btnRefreshReview.addEventListener("click", loadReviewQueue);
+  }
+  if (els.btnRunReview) {
+    els.btnRunReview.addEventListener("click", async () => {
+      els.btnRunReview.disabled = true;
+      els.btnRunReview.textContent = "Analysiere Scans …";
+      try {
+        state.reviewQueue = await apiJson("./api/review/run", {
+          method: "POST",
+          body: JSON.stringify({ sync: false, force: false }),
+        });
+        renderReviewQueue();
+        showToast("Vorbereitung gestartet – Ergebnisse erscheinen automatisch.");
+        clearTimeout(reviewPollTimer);
+        reviewPollTimer = setTimeout(loadReviewQueue, 2000);
+      } catch (err) {
+        showToast(`Start fehlgeschlagen: ${err.message}`, true);
+        els.btnRunReview.disabled = false;
+        els.btnRunReview.textContent = "Jetzt vorbereiten";
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------
   // PWA Install & Service Worker
   // -------------------------------------------------------------------
 
@@ -1413,9 +1828,14 @@ function initApp() {
   // Bootstrap
   (async () => {
     try {
-      state.categoriesConfig = await apiJson("./api/categories");
+      const [cats, pricing] = await Promise.all([
+        apiJson("./api/categories"),
+        apiJson("./api/pricing").catch(() => null),
+      ]);
+      state.categoriesConfig = cats;
+      state.pricingConfig = pricing;
       populateSelects();
-      await Promise.all([loadScans(), loadArtworks()]);
+      await Promise.all([loadScans(), loadArtworks(), loadReviewQueue()]);
     } catch (err) {
       showToast(`Initialisierung fehlgeschlagen: ${err.message}`, true);
     }

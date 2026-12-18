@@ -39,7 +39,7 @@
         <div class="header-inner">
           <div>
             <h1 class="app-title">kunstArchiv</h1>
-            <p class="app-subtitle">Werkverwaltung · /mnt/music/Kunst</p>
+            <p class="app-subtitle">Werkverwaltung · /mnt/data/Kunst</p>
           </div>
           <div class="header-actions">
             <button
@@ -87,6 +87,16 @@
           <span class="tab-idx">03</span>
           <span>Kategorien</span>
           <span class="tab-count" id="count-categories">00</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          data-tab="review"
+          aria-selected="false"
+        >
+          <span class="tab-idx">04</span>
+          <span>Freigabe</span>
+          <span class="tab-count" id="count-review">00</span>
         </button>
       </nav>
 
@@ -870,17 +880,56 @@
             </button>
           </div>
         </section>
+
+        <!-- ============================================================ -->
+        <!-- TAB 04: MORGEN-FREIGABE (ABEND-JOB)                          -->
+        <!-- ============================================================ -->
+        <section class="tab-panel" id="panel-review" hidden>
+          <div class="toolbar">
+            <div>
+              <span class="section-label">MORGEN-FREIGABE · ABEND-JOB</span>
+              <p class="mono-meta" id="review-status-meta">
+                Zeitplan: Täglich 22:00 (Europe/Zurich)
+              </p>
+            </div>
+            <div class="review-toolbar-actions">
+              <button type="button" class="btn btn-ghost" id="btn-refresh-review">
+                ↻ Aktualisieren
+              </button>
+              <button type="button" class="btn btn-primary" id="btn-run-review">
+                Jetzt vorbereiten
+              </button>
+            </div>
+          </div>
+
+          <p class="helper-note">
+            Der Abend-Job analysiert jeden neuen Scan in <code>Scans_Eingang</code> (Scanner-Ränder,
+            CLIP-Foto-Index für das echte Datum, Farbstimmung &amp; Preisraster), ohne Dateien vorab zu
+            verändern. Zuschnitt (48-Bit), Einbuchen und Entwurf für <code>amZeichnen.ch</code>
+            erfolgen erst bei deiner Freigabe. Chat-Report: <code>Morgen_Review.md</code>.
+          </p>
+
+          <div class="empty-state" id="review-empty" hidden>
+            <p class="empty-title">Keine vorbereiteten Scans zur Freigabe</p>
+            <p class="empty-sub">
+              Klicke auf „Jetzt vorbereiten“ oder warte auf den automatischen Lauf um 22:00 Uhr.
+            </p>
+          </div>
+
+          <div class="review-list" id="review-list"></div>
+        </section>
       </main>
     </div>
 
     <datalist id="framing-presets">
       <option value="Ohne Rahmen"></option>
       <option value="Gerahmt (Eiche massiv)"></option>
-      <option value="Gerahmt (Schwarz / Museumsglas)"></option>
+      <option value="Gerahmt (ohne Glas)"></option>
       <option value="Auf Holzpanel montiert"></option>
+      <option value="Auf Holzpanel montiert & gerahmt (ohne Glas)"></option>
       <option value="Rolle / Hängeleiste"></option>
     </datalist>
 
-    <script type="module" src="./app.js?v=4"></script>
+    <script type="module" src="./app.js?v=5"></script>
   </body>
 </html>

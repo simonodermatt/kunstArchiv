@@ -15,6 +15,7 @@ services:
       - KUNST_ROOT=/data/kunst
       - STATE_DIR=/data/state
       - TZ=Europe/Zurich
+      - REVIEW_SCHEDULE_TIME=22:00
     volumes:
-      - /mnt/music/Kunst:/data/kunst
+      - /mnt/data/Kunst:/data/kunst
       - ./data:/data/state

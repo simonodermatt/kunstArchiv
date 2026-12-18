@@ -21,11 +21,12 @@ if str(BASE_DIR) not in sys.path:
 
 from server.archive import KunstArchive, calculate_artwork_code, slugify_title  # noqa: E402
 from server.metadata import generate_thumbnail  # noqa: E402
+from server.nightly_review import DEFAULT_SCHEDULE_TIME, render_crop_overlay_jpeg  # noqa: E402
 
 DEFAULT_PUBLIC_DIR = BASE_DIR / "public"
 DEFAULT_CATEGORIES_PATH = BASE_DIR / "config" / "categories.json"
 DEFAULT_PRICING_PATH = BASE_DIR / "config" / "pricing.json"
-DEFAULT_KUNST_ROOT = Path("/mnt/music/Kunst")
+DEFAULT_KUNST_ROOT = Path("/mnt/data/Kunst")
 DEFAULT_STATE_DIR = BASE_DIR / "data"
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -183,6 +184,28 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     self._send_json(HTTPStatus.OK, archive.photo_matcher.get_status(), head_only=head_only)
                     return
 
+                if path == "/api/review/queue":
+                    self._send_json(HTTPStatus.OK, archive.review_manager.get_queue(), head_only=head_only)
+                    return
+
+                if path == "/api/review/crop-preview":
+                    rel = (qs.get("path") or [""])[0]
+                    size = int((qs.get("size") or ["900"])[0])
+                    size = max(160, min(1400, size))
+                    src = archive.resolve_safe_file(rel)
+                    queue = archive.review_manager.get_queue()
+                    item = next((it for it in queue.get("items", []) if it.get("rel_path") == rel), None)
+                    crop = item.get("crop_proposal") if item else None
+                    jpg_bytes = render_crop_overlay_jpeg(src, archive.thumb_cache_dir, crop=crop, max_size=size)
+                    self._send_bytes(
+                        status=HTTPStatus.OK,
+                        body=jpg_bytes,
+                        content_type="image/jpeg",
+                        cache_control="no-store",
+                        head_only=head_only,
+                    )
+                    return
+
                 if path == "/api/photo-ref/thumb":
                     rel = (qs.get("path") or [""])[0]
                     size = int((qs.get("size") or ["360"])[0])
@@ -327,6 +350,24 @@ def make_handler(public_dir: Path, archive: KunstArchive) -> type[BaseHTTPReques
                     result = archive.photo_matcher.search_similar(src, top_k=top_k)
                     self._send_json(HTTPStatus.OK, result)
                     return
+                if path == "/api/review/run":
+                    sync = bool(body.get("sync", False))
+                    force = bool(body.get("force", False))
+                    if sync:
+                        result = archive.review_manager.run_review_sync(force=force)
+                    else:
+                        result = archive.review_manager.start_review_background(force=force)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/review/approve":
+                    result = archive.review_manager.approve_item(body)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if path == "/api/review/skip":
+                    rel_path = str(body.get("rel_path", "")).strip()
+                    result = archive.review_manager.skip_item(rel_path)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
                 if path == "/api/artwork/move":
                     rel_dir = str(body.get("rel_dir", "")).strip()
                     target_group = str(body.get("target_group", "")).strip()
@@ -405,12 +446,19 @@ def create_server(
     kunst_root: Path = DEFAULT_KUNST_ROOT,
     state_dir: Path = DEFAULT_STATE_DIR,
     default_categories_path: Path = DEFAULT_CATEGORIES_PATH,
+    pricing_path: Path = DEFAULT_PRICING_PATH,
+    review_schedule_time: str = DEFAULT_SCHEDULE_TIME,
+    start_scheduler: bool = False,
 ) -> ThreadingHTTPServer:
     archive = KunstArchive(
         kunst_root=kunst_root,
         state_dir=state_dir,
         default_categories_path=default_categories_path,
+        pricing_path=pricing_path,
+        review_schedule_time=review_schedule_time,
     )
+    if start_scheduler:
+        archive.review_manager.start_nightly_scheduler()
     handler_cls = make_handler(public_dir=public_dir, archive=archive)
 
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
@@ -423,7 +471,9 @@ def create_server(
                 return
             super().handle_error(request, client_address)
 
-    return ReusableThreadingHTTPServer((host, port), handler_cls)
+    srv = ReusableThreadingHTTPServer((host, port), handler_cls)
+    srv.archive = archive  # type: ignore[attr-defined]
+    return srv
 
 
 def main() -> None:
@@ -433,6 +483,8 @@ def main() -> None:
     kunst_root = Path(os.environ.get("KUNST_ROOT", str(DEFAULT_KUNST_ROOT)))
     state_dir = Path(os.environ.get("STATE_DIR", str(DEFAULT_STATE_DIR)))
     default_cats = Path(os.environ.get("DEFAULT_CATEGORIES_PATH", str(DEFAULT_CATEGORIES_PATH)))
+    pricing_path = Path(os.environ.get("PRICING_PATH", str(DEFAULT_PRICING_PATH)))
+    review_time = os.environ.get("REVIEW_SCHEDULE_TIME", DEFAULT_SCHEDULE_TIME)
 
     server = create_server(
         host=host,
@@ -441,18 +493,25 @@ def main() -> None:
         kunst_root=kunst_root,
         state_dir=state_dir,
         default_categories_path=default_cats,
+        pricing_path=pricing_path,
+        review_schedule_time=review_time,
+        start_scheduler=True,
     )
 
     def _handle_sigterm(_signum: int, _frame: Any) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
-    print(f"[kunstArchiv] Listening on http://{host}:{port} (kunst: {kunst_root})", flush=True)
+    print(
+        f"[kunstArchiv] Listening on http://{host}:{port} (kunst: {kunst_root}, Abend-Job: {review_time} Europe/Zurich)",
+        flush=True,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        server.archive.review_manager.stop_nightly_scheduler()  # type: ignore[attr-defined]
         server.server_close()
 
 

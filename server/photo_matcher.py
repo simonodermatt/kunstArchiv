@@ -44,35 +44,67 @@ PHOTO_EXTENSIONS = {
 }
 
 
-def find_takeout_json(photo_path: Path) -> Path | None:
-    """Locate Google Takeout sidecar JSON for a photo (classic, supplemental-metadata, truncated, or (1) variants)."""
+def build_json_lookup(ref_root: Path) -> dict[str, Path]:
+    """Build a lowercase filename -> Path index of all .json sidecars across Foto_Referenz (handles multi-part Takeout ZIPs)."""
+    lookup: dict[str, Path] = {}
+    if not ref_root.is_dir():
+        return lookup
+    for root, dirs, files in os.walk(ref_root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__MACOSX")
+        for fname in sorted(files):
+            if fname.startswith(".") or fname.startswith("._"):
+                continue
+            if fname.lower().endswith(".json"):
+                lookup.setdefault(fname.lower(), Path(root) / fname)
+    return lookup
+
+
+def find_takeout_json(photo_path: Path, json_lookup: dict[str, Path] | None = None) -> Path | None:
+    """Locate Google Takeout sidecar JSON for a photo (classic, supplemental-metadata, (N)-shifted, truncated, or cross-Takeout)."""
     parent = photo_path.parent
     name = photo_path.name
 
-    # 1. Exact standard & 2024+ supplemental-metadata names
-    direct_candidates = [
-        parent / f"{name}.json",
-        parent / f"{name}.supplemental-metadata.json",
-        parent / f"{name}.supplemental-metadat.json",
-        parent / f"{name}.supplemental-meta.json",
-        parent / f"{name}.suppl.json",
+    candidate_names: list[str] = [
+        f"{name}.json",
+        f"{name}.supplemental-metadata.json",
+        f"{name}.supplemental-metadat.json",
+        f"{name}.supplemental-meta.json",
+        f"{name}.suppl.json",
     ]
-    for cand in direct_candidates:
-        if cand.is_file():
-            return cand
 
-    # 2. Duplicate numbering quirk: "IMG_1234(1).jpg" -> "IMG_1234.jpg(1).json"
+    # Duplicate numbering quirks:
+    # - "IMG_1234(1).jpg" -> "IMG_1234.jpg(1).json"
+    # - "2026-03-31(684).heic" -> "2026-03-31.heic.supplemental-metadata(684).json" (2024+ Takeout)
     dup_match = re.match(r"^(.*)(\(\d+\))(\.[^.]+)$", name)
     if dup_match:
         base, num, ext = dup_match.groups()
-        for suffix in (".json", ".supplemental-metadata.json"):
-            cand = parent / f"{base}{ext}{num}{suffix}"
-            if cand.is_file():
-                return cand
+        for mid in (
+            ".supplemental-metadata",
+            ".supplemental-metadat",
+            ".supplemental-meta",
+            ".supplemental-m",
+            ".suppl",
+            "",
+        ):
+            candidate_names.append(f"{base}{ext}{mid}{num}.json")
+        candidate_names.append(f"{base}{ext}{num}.supplemental-metadata.json")
 
-    # 3. Truncated Google Takeout prefix (46-char limit)
+    # 1. Prefer same directory
+    for cname in candidate_names:
+        cand = parent / cname
+        if cand.is_file():
+            return cand
+
+    # 2. Cross-Takeout lookup (multi-part Takeout ZIPs split .heic and .json into sibling Takeout-N folders)
+    if json_lookup:
+        for cname in candidate_names:
+            found = json_lookup.get(cname.lower())
+            if found and found.is_file():
+                return found
+
+    # 3. Truncated Google Takeout prefix (46-char limit) in same directory
     prefix = name[:40]
-    if len(prefix) >= 8:
+    if len(prefix) >= 8 and not dup_match:
         try:
             for sib in parent.iterdir():
                 if sib.suffix.lower() == ".json" and sib.name.startswith(prefix):
@@ -139,13 +171,17 @@ def parse_date_from_filename(filename: str) -> str | None:
     return None
 
 
-def extract_reference_photo_info(photo_path: Path, ref_root: Path) -> dict[str, Any]:
+def extract_reference_photo_info(
+    photo_path: Path,
+    ref_root: Path,
+    json_lookup: dict[str, Path] | None = None,
+) -> dict[str, Any]:
     """Extract best creation date (Takeout JSON > EXIF > filename > mtime) and GPS for a reference photo."""
     stat = photo_path.stat()
     rel_path = photo_path.relative_to(ref_root).as_posix()
 
     file_meta = extract_file_metadata(photo_path)
-    takeout_path = find_takeout_json(photo_path)
+    takeout_path = find_takeout_json(photo_path, json_lookup=json_lookup)
     takeout = parse_takeout_json(takeout_path) if takeout_path else {}
 
     taken_date = None
@@ -378,6 +414,7 @@ class PhotoArchiveMatcher:
                     self.extract_zips()
 
                 photos, _ = self._scan_ref_files()
+                json_lookup = build_json_lookup(self.ref_root)
                 old_items, old_emb = self._load_index()
                 old_map: dict[tuple[str, int, int], tuple[dict[str, Any], Any]] = {}
                 if old_items and old_emb is not None:
@@ -398,11 +435,22 @@ class PhotoArchiveMatcher:
                         key = (rel, st.st_mtime_ns, st.st_size)
                         if key in old_map:
                             it, vec = old_map[key]
+                            if it.get("date_source") != "takeout_json":
+                                takeout_path = find_takeout_json(p, json_lookup=json_lookup)
+                                if takeout_path:
+                                    takeout = parse_takeout_json(takeout_path)
+                                    if takeout.get("taken_date"):
+                                        it = dict(it)
+                                        it["taken_date"] = takeout["taken_date"]
+                                        it["taken_datetime"] = takeout.get("taken_datetime") or takeout["taken_date"]
+                                        it["date_source"] = "takeout_json"
+                                        if not it.get("coordinates") and takeout.get("coordinates"):
+                                            it["coordinates"] = takeout["coordinates"]
                             new_items.append(it)
                             new_vecs.append(vec)
                             self._progress["processed"] += 1
                         else:
-                            meta = extract_reference_photo_info(p, self.ref_root)
+                            meta = extract_reference_photo_info(p, self.ref_root, json_lookup=json_lookup)
                             to_embed_paths.append(p)
                             to_embed_meta.append(meta)
                     except Exception:
